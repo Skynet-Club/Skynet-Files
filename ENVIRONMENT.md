@@ -14,6 +14,8 @@ Windows 上迁移时逐个确认默认值、路径语义和是否需要改为 `%
 | `SHELL` | crates/gui/src/term.rs |
 | `SKYARC_ADDR_DROP` | crates/gui/src/main.rs |
 | `SKYARC_CONFIRM_CLOSE` | crates/gui/src/main.rs |
+| `SKYARC_COPY_THREADS` | crates/gui/src/platform.rs, crates/gui/src/transfer.rs |
+| `SKYARC_VERIFY` | crates/transfer/src/lib.rs, crates/gui/src/main.rs |
 | `SKYARC_CRUMB_HOVER` | crates/gui/src/main.rs |
 | `SKYARC_CTX` | crates/gui/src/main.rs |
 | `SKYARC_DEBUG_BOOT` | crates/gui/src/main.rs |

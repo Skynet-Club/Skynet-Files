@@ -1,0 +1,3272 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index dd8a183..1b8e16d 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -3806,6 +3806,14 @@ dependencies = [
+  "skyarchive",
+ ]
+ 
++[[package]]
++name = "skyarchive-transfer"
++version = "0.7.8"
++dependencies = [
++ "libc",
++ "windows-sys 0.61.2",
++]
++
+ [[package]]
+ name = "skyarchive-traps"
+ version = "0.7.8"
+@@ -3828,6 +3836,7 @@ dependencies = [
+  "sha2",
+  "skyarchive",
+  "skyarchive-ledger",
++ "skyarchive-transfer",
+  "trash",
+  "tray-icon",
+  "usvg",
+diff --git a/Cargo.toml b/Cargo.toml
+index b00c234..f8548d6 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -7,6 +7,7 @@ members = [
+     "crates/cli",
+     "crates/traps",
+     "crates/gui",
++    "crates/transfer",
+     "crates/mcp",
+     "crates/scan",
+ ]
+diff --git a/ENVIRONMENT.md b/ENVIRONMENT.md
+index 6717b5a..80f84d7 100644
+--- a/ENVIRONMENT.md
++++ b/ENVIRONMENT.md
+@@ -14,6 +14,8 @@ Windows 上迁移时逐个确认默认值、路径语义和是否需要改为 `%
+ | `SHELL` | crates/gui/src/term.rs |
+ | `SKYARC_ADDR_DROP` | crates/gui/src/main.rs |
+ | `SKYARC_CONFIRM_CLOSE` | crates/gui/src/main.rs |
++| `SKYARC_COPY_THREADS` | crates/gui/src/platform.rs, crates/gui/src/transfer.rs |
++| `SKYARC_VERIFY` | crates/transfer/src/lib.rs, crates/gui/src/main.rs |
+ | `SKYARC_CRUMB_HOVER` | crates/gui/src/main.rs |
+ | `SKYARC_CTX` | crates/gui/src/main.rs |
+ | `SKYARC_DEBUG_BOOT` | crates/gui/src/main.rs |
+diff --git a/crates/gui/Cargo.toml b/crates/gui/Cargo.toml
+index f78bc9e..517f25e 100644
+--- a/crates/gui/Cargo.toml
++++ b/crates/gui/Cargo.toml
+@@ -13,6 +13,7 @@ path = "src/main.rs"
+ [dependencies]
+ skyarchive = { path = "../core" }
+ skyarchive-ledger = { path = "../ledger" }
++skyarchive-transfer = { path = "../transfer" }
+ eframe = "0.36"
+ egui = "0.36"
+ serde_json.workspace = true
+@@ -37,6 +38,7 @@ winresource = "0.1.34"
+ # 这个 crate 内部用 IFileOperation，行为干净。
+ [target.'cfg(windows)'.dependencies]
+ trash = "5"
++windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+ # 系统托盘。要求「创建它的那个线程上有事件循环」——
+ # Windows 是 win32 消息循环，winit 主线程已经有。
+ tray-icon = "0.19"
+diff --git a/crates/gui/src/bg.rs b/crates/gui/src/bg.rs
+new file mode 100644
+index 0000000..8a7c3e7
+--- /dev/null
++++ b/crates/gui/src/bg.rs
+@@ -0,0 +1,134 @@
++//! 后台任务：目录枚举、删除、撤销。
++//!
++//! 这些操作都可能碰到几千上万个文件。放在 UI 线程里做，窗口就会冻住；
++//! 放到这里之后，UI 每帧只做一次 `try_recv`。
++
++use std::path::PathBuf;
++use std::sync::mpsc::{channel, Receiver, Sender};
++use std::time::SystemTime;
++
++/// 目录扫描的原始结果。不带账本 facts，那些由 UI 线程在应用结果时补，
++/// 避免把整个 facts 表拷进后台线程。
++pub struct RawEntry {
++    pub path: PathBuf,
++    pub name: String,
++    pub is_dir: bool,
++    pub is_link: bool,
++    pub size: u64,
++    pub modified: Option<SystemTime>,
++    pub hidden: bool,
++}
++
++pub struct DirScan {
++    pub side: usize,
++    pub gen: u64,
++    pub cwd: PathBuf,
++    pub entries: Vec<RawEntry>,
++    pub err: Option<String>,
++}
++
++pub enum Msg {
++    Dir(DirScan),
++    Notice {
++        text: String,
++        error: bool,
++        /// 任务改变了文件系统，主线程收到后要刷新目录。
++        refresh: bool,
++    },
++}
++
++type Job = Box<dyn FnOnce() -> Msg + Send>;
++
++pub struct Bg {
++    tx: Sender<Job>,
++    rx: Receiver<Msg>,
++}
++
++impl Bg {
++    pub fn new() -> Self {
++        let (tx, job_rx) = channel::<Job>();
++        let (msg_tx, rx) = channel::<Msg>();
++        std::thread::Builder::new()
++            .name("skyarc-bg".into())
++            .spawn(move || {
++                while let Ok(job) = job_rx.recv() {
++                    if msg_tx.send(job()).is_err() {
++                        break;
++                    }
++                }
++            })
++            .expect("起不了后台任务线程");
++        Self { tx, rx }
++    }
++
++    pub fn submit(&self, f: impl FnOnce() -> Msg + Send + 'static) {
++        let _ = self.tx.send(Box::new(f));
++    }
++
++    pub fn poll(&self) -> Option<Msg> {
++        self.rx.try_recv().ok()
++    }
++}
++
++/// 后台读目录。只读元数据，不碰账本。
++pub fn scan_dir(side: usize, gen: u64, cwd: PathBuf) -> Msg {
++    let mut entries = Vec::new();
++    let mut err = None;
++    match std::fs::read_dir(&cwd) {
++        Ok(rd) => {
++            for e in rd.flatten() {
++                let path = e.path();
++                let md = e.metadata().ok();
++                let name = e.file_name().to_string_lossy().into_owned();
++                entries.push(RawEntry {
++                    path,
++                    hidden: name.starts_with('.'),
++                    is_dir: md.as_ref().map(|m| m.is_dir()).unwrap_or(false),
++                    is_link: e.file_type().map(|t| t.is_symlink()).unwrap_or(false),
++                    size: md.as_ref().map(|m| m.len()).unwrap_or(0),
++                    modified: md.as_ref().and_then(|m| m.modified().ok()),
++                    name,
++                });
++            }
++        }
++        Err(e) => err = Some(format!("读目录失败 {}：{e}", cwd.display())),
++    }
++    Msg::Dir(DirScan {
++        side,
++        gen,
++        cwd,
++        entries,
++        err,
++    })
++}
++
++/// 后台删除。`permanent=false` 走回收站。
++pub fn delete_paths(paths: Vec<PathBuf>, permanent: bool) -> Msg {
++    let mut done = 0usize;
++    let mut first_err: Option<String> = None;
++    for p in &paths {
++        let r = if permanent {
++            crate::platform::remove_path(p)
++        } else {
++            crate::platform::trash(p)
++        };
++        match r {
++            Ok(()) => done += 1,
++            Err(e) => {
++                if first_err.is_none() {
++                    first_err = Some(e.to_string());
++                }
++            }
++        }
++    }
++    let verb = if permanent { "永久删除" } else { "移入回收站" };
++    let (text, error) = match first_err {
++        Some(e) => (format!("{verb} {done} 项，另有失败：{e}"), true),
++        None => (format!("{verb} {done} 项"), false),
++    };
++    Msg::Notice {
++        text,
++        error,
++        refresh: true,
++    }
++}
+\ No newline at end of file
+diff --git a/crates/gui/src/main.rs b/crates/gui/src/main.rs
+index c2755f3..03bb0e3 100644
+--- a/crates/gui/src/main.rs
++++ b/crates/gui/src/main.rs
+@@ -32,8 +32,10 @@
+ //! 5. 界面上不出现「账本」「事件」「哈希链」这类内部词。
+ 
+ mod agents;
++mod bg;
+ mod icons;
+ mod platform;
++mod shell_icons;
+ mod svg_icons;
+ mod term;
+ mod tray;
+@@ -542,6 +544,10 @@ struct App {
+     icons: svg_icons::Icons,
+     /// 后台搬运。复制/移动都在工作线程上跑，界面不冻。
+     tx: transfer::Tx,
++    /// 后台目录扫描 / 删除 / 撤销。
++    bg: bg::Bg,
++    /// 每个窗格的目录扫描代号：旧扫描回来时直接丢掉。
++    scan_gen: [u64; 4],
+     /// 这次搬运完成后要不要清空剪贴板（剪切成功才清）。
+     pending_cut_clear: bool,
+     /// 首帧已经画完了吗。窗口一出现就置真，然后补做那些「不着急但费时」的事。
+@@ -818,6 +824,8 @@ impl App {
+             icon_tex: None,
+             icons: svg_icons::Icons::new(),
+             tx: transfer::Tx::new(),
++            bg: bg::Bg::new(),
++            scan_gen: [0; 4],
+             pending_cut_clear: false,
+             booted: false,
+             vis_cache: [None, None, None, None],
+@@ -891,7 +899,7 @@ impl App {
+         let boot = std::time::Instant::now();
+         // 按恢复后的栏数加载：三栏/四栏时只加载前两栏，
+         // 第三第四栏会显示成空的（项数 0），看着像目录读失败了
+-        app.load_all();
++        app.reload();
+         if std::env::var("SKYARC_DEBUG_BOOT").is_ok() {
+             eprintln!("[boot] 两栏目录 {:?}", boot.elapsed());
+         }
+@@ -1027,7 +1035,7 @@ impl App {
+                 }
+                 _ => PaneLayout::Two,
+             };
+-            app.load_all();
++            app.reload();
+         }
+         // 多选也得能在截图里验：Ctrl+点、Shift+范围都是鼠标活儿，
+         // 自截图的流程里没人点。SKYARC_MARKS="0,2,3" 直接把标记摆好。
+@@ -1276,108 +1284,135 @@ impl App {
+     }
+ 
+     /// 刷新所有显示中的窗格。
++    /// QA/截图需要「这一帧就有条目」；普通启动走异步，别让大目录卡住首帧。
++    fn reload(&mut self) {
++        let qa = std::env::var_os("SKYARC_SELECT").is_some()
++            || std::env::var_os("SKYARC_MARKS").is_some()
++            || std::env::var_os("SKYARC_SCREENSHOT").is_some();
++        if qa {
++            self.load_all_sync();
++        } else {
++            self.load_all();
++        }
++    }
++
++    fn load_all_sync(&mut self) {
++        for i in 0..self.layout.count() {
++            self.load_pane_sync(i);
++        }
++    }
++
++    fn load_pane_sync(&mut self, side: usize) {
++        let cwd = self.pane_ref(side).cwd.clone();
++        self.scan_gen[side] = self.scan_gen[side].wrapping_add(1);
++        let gen = self.scan_gen[side];
++        if let bg::Msg::Dir(d) = bg::scan_dir(side, gen, cwd) {
++            self.apply_dir_scan(d);
++        }
++    }
+     fn load_all(&mut self) {
+         for i in 0..self.layout.count() {
+             self.load_pane(i);
+         }
+     }
+ 
++    /// 发起一次后台目录扫描。旧结果靠 `scan_gen` 丢弃。
+     fn load_pane(&mut self, side: usize) {
+-        for s in [side] {
+-            let mut out = Vec::new();
+-            let mut err = None;
+-            {
+-                let pane = self.pane_ref(s);
+-                match std::fs::read_dir(&pane.cwd) {
+-                    Ok(rd) => {
+-                        for e in rd.flatten() {
+-                            let path = e.path();
+-                            let md = e.metadata().ok();
+-                            let name = e.file_name().to_string_lossy().into_owned();
+-                            let key = path.to_string_lossy().into_owned();
+-                            let facts = self.facts.get(&key).cloned().unwrap_or_default();
+-                            if std::env::var("SKYARC_DEBUG_FACTS").is_ok() && key.contains("周报") {
+-                                eprintln!(
+-                                    "[facts] key={key:?} 命中={} agent={:?} creator={:?} 账本里的键={:?}",
+-                                    self.facts.contains_key(&key),
+-                                    facts.agent,
+-                                    facts.creator,
+-                                    self.facts.keys().filter(|k| k.contains("周报")).collect::<Vec<_>>()
+-                                );
+-                            }
+-                            let by_agent = facts.agent.is_some();
+-                            let is_dir = md.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+-                            let modified = md.as_ref().and_then(|m| m.modified().ok());
+-                            // 这个文件比账本还老，又没有记录 → 工具对它一无所知
+-                            let predates_ledger = facts.touches == 0
+-                                && match (modified, self.ledger_start) {
+-                                    (Some(m), Some(s)) => m < s,
+-                                    _ => false,
+-                                };
+-                            out.push(Entry {
+-                                hidden: name.starts_with('.'),
+-                                kind: icons::kind_of(&name, is_dir),
+-                                // agent 建的文件优先算「AI」，压过按路径猜的来源——
+-                                // 「谁建的」比「放在哪」更是这个产品要回答的问题。
+-                                // 有账本记录就以记录为准：
+-                                //   agent 干的 → AI
+-                                //   记着创建者但不是 agent → 人
+-                                // 没有记录才退回按路径判断（只有系统/软件包目录能可靠判断）
+-                                origin: {
+-                                    let o = if by_agent {
+-                                    Origin::Ai
+-                                } else if facts.creator.is_some() {
+-                                    Origin::Personal
+-                                } else {
+-                                    classify(&path)
+-                                };
+-                                    if std::env::var("SKYARC_DEBUG_ORIGIN").is_ok() {
+-                                        eprintln!("[origin] {:<28} {}", path.display(), o.label());
+-                                    }
+-                                    o
+-                                },
+-                                is_link: e.file_type().map(|t| t.is_symlink()).unwrap_or(false),
+-                                name,
+-                                path,
+-                                is_dir,
+-                                size: md.as_ref().map(|m| m.len()).unwrap_or(0),
+-                                modified,
+-                                touches: facts.touches,
+-                                creator: facts.creator.clone(),
+-                                by_agent,
+-                                predates_ledger,
+-                            });
+-                        }
++        let cwd = self.pane_ref(side).cwd.clone();
++        self.scan_gen[side] = self.scan_gen[side].wrapping_add(1);
++        let gen = self.scan_gen[side];
++        self.bg.submit(move || bg::scan_dir(side, gen, cwd));
++    }
++
++    /// 后台扫描回来：在 UI 线程补账本 facts，再换掉窗格内容。
++    fn apply_dir_scan(&mut self, d: bg::DirScan) {
++        if d.gen != self.scan_gen[d.side] {
++            return;
++        }
++        if self.pane_ref(d.side).cwd != d.cwd {
++            return;
++        }
++        let mut out = Vec::with_capacity(d.entries.len());
++        for r in d.entries {
++            let key = r.path.to_string_lossy().into_owned();
++            let facts = self.facts.get(&key).cloned().unwrap_or_default();
++            let by_agent = facts.agent.is_some();
++            let predates_ledger = facts.touches == 0
++                && match (r.modified, self.ledger_start) {
++                    (Some(m), Some(s)) => m < s,
++                    _ => false,
++                };
++            let origin = if by_agent {
++                Origin::Ai
++            } else if facts.creator.is_some() {
++                Origin::Personal
++            } else {
++                classify(&r.path)
++            };
++            out.push(Entry {
++                hidden: r.hidden,
++                kind: icons::kind_of(&r.name, r.is_dir),
++                origin,
++                is_link: r.is_link,
++                name: r.name,
++                path: r.path,
++                is_dir: r.is_dir,
++                size: r.size,
++                modified: r.modified,
++                touches: facts.touches,
++                creator: facts.creator.clone(),
++                by_agent,
++                predates_ledger,
++            });
++        }
++        if let Some(e) = d.err {
++            self.note_err(e);
++        }
++        out.sort_by(|a, b| {
++            b.is_dir
++                .cmp(&a.is_dir)
++                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
++        });
++        self.entries_ver = self.entries_ver.wrapping_add(1);
++        let pane = self.pane(d.side);
++        pane.entries = out;
++        pane.cursor = None;
++        pane.marks.clear();
++    }
++    fn poll_bg(&mut self, ctx: &egui::Context) {
++        while let Some(msg) = self.bg.poll() {
++            match msg {
++                bg::Msg::Dir(d) => {
++                    self.apply_dir_scan(d);
++                    ctx.request_repaint();
++                }
++                bg::Msg::Notice {
++                    text,
++                    error,
++                    refresh,
++                } => {
++                    if error {
++                        self.note_err(text);
++                    } else {
++                        self.note_ok(text);
++                    }
++                    if refresh {
++                        self.load_all();
+                     }
+-                    Err(e) => err = Some(format!("读目录失败 {}：{e}", pane.cwd.display())),
++                    ctx.request_repaint();
+                 }
+             }
+-            if let Some(e) = err {
+-                self.note_err(e);
+-            }
+-            out.sort_by(|a, b| {
+-                b.is_dir
+-                    .cmp(&a.is_dir)
+-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+-            });
+-            // 内容变了：让所有栏的过滤缓存全部作废（宁可多算一次，
+-            // 也不能因为「这一栏没变」而让另一栏显示上一个目录的结果）
+-            self.entries_ver = self.entries_ver.wrapping_add(1);
+-            let pane = self.pane(s);
+-            pane.entries = out;
+-            pane.cursor = None;
+-            // 标记必须一起清：它存的是行号，换了目录就是另一批文件了。
+-            // 不清的话，切目录后按删除会删掉「同样是第 3 行」的另一个文件。
+-            pane.marks.clear();
+         }
+     }
+-
+     fn nav(&mut self, side: usize, p: PathBuf) {
+         for s in [side] {
+             let pane = self.pane(s);
+             pane.cwd = p.clone();
+             pane.input = pane.cwd.to_string_lossy().into_owned();
+             pane.push_hist(p.clone());
++            pane.entries.clear();
++            pane.cursor = None;
++            pane.marks.clear();
+         }
+         self.load_pane(side);
+         // 内嵌终端跟着走：在左边进到哪个目录，终端就在哪个目录。
+@@ -1404,6 +1439,9 @@ impl App {
+             pane.hist_pos = (pane.hist_pos as isize + delta) as usize;
+             pane.cwd = target.clone();
+             pane.input = pane.cwd.to_string_lossy().into_owned();
++            pane.entries.clear();
++            pane.cursor = None;
++            pane.marks.clear();
+         }
+         self.load_pane(side);
+         if let Some(t) = &mut self.term {
+@@ -1968,6 +2006,7 @@ impl App {
+             dest: dest.to_path_buf(),
+             dest_pane,
+             kind,
++            mode: platform::CopyMode::from_env(),
+             via,
+         });
+     }
+@@ -2032,17 +2071,24 @@ impl App {
+             return;
+         };
+         let label = op.label.clone();
+-        let (done, problems) = apply_undo(op.steps);
+-        self.load_all();
+-        match problems.first() {
+-            None => self.note_ok(format!("已撤销：{label}")),
+-            Some(first) => self.note_err(format!(
+-                "撤销 {done} 项，但有问题：{first}（共 {} 处）",
+-                problems.len()
+-            )),
+-        }
++        let steps = op.steps;
++        self.note_ok(format!("正在撤销：{label}…"));
++        self.bg.submit(move || {
++            let (done, problems) = apply_undo(steps);
++            let (text, error) = match problems.first() {
++                None => (format!("已撤销：{label}"), false),
++                Some(first) => (
++                    format!("撤销 {done} 项，但有问题：{first}（共 {} 处）", problems.len()),
++                    true,
++                ),
++            };
++            bg::Msg::Notice {
++                text,
++                error,
++                refresh: true,
++            }
++        });
+     }
+-
+     fn _unused_marker(&mut self) {}
+ 
+     fn do_delete(&mut self, permanent: bool) {
+@@ -2051,33 +2097,11 @@ impl App {
+             self.note_err("先选一个文件");
+             return;
+         }
+-        let mut done = 0usize;
+-        let mut first_err: Option<String> = None;
+-        for p in &paths {
+-            // 移入回收站走 gio：它会按 XDG 规范写 .trashinfo，
+-            // 将来"恢复"要靠那份元数据，自己手写容易漏。
+-            let r = if permanent {
+-                platform::remove_path(p)
+-            } else {
+-                platform::trash(p)
+-            };
+-            match r {
+-                Ok(()) => done += 1,
+-                Err(e) => {
+-                    if first_err.is_none() {
+-                        first_err = Some(format!("{e}"));
+-                    }
+-                }
+-            }
+-        }
+-        self.load_all();
++        let n = paths.len();
+         let verb = if permanent { "永久删除" } else { "移入回收站" };
+-        match first_err {
+-            Some(e) => self.note_err(format!("{verb} {done} 项，另有失败：{e}")),
+-            None => self.note_ok(format!("{verb} {done} 项")),
+-        }
++        self.bg.submit(move || bg::delete_paths(paths, permanent));
++        self.note_ok(format!("正在{verb} {n} 项…"));
+     }
+-
+     fn do_new_dir(&mut self) {
+         let cwd = self.pane_ref(self.active).cwd.clone();
+         let mut target = cwd.join("新建文件夹");
+@@ -2089,9 +2113,35 @@ impl App {
+         match std::fs::create_dir(&target) {
+             Ok(()) => {
+                 let side = self.active;
+-                self.load_pane(side);
+-                // 建完立刻选中它并进入改名——建完还要再点一次改名是多余的一步。
++                // 目录扫描现在是异步的；新建这一项直接插进当前列表，
++                // 用户按完 F7 就能立刻改名，不用等后台扫完。
++                let name = target
++                    .file_name()
++                    .map(|s| s.to_string_lossy().into_owned())
++                    .unwrap_or_else(|| "新建文件夹".into());
++                let entry = Entry {
++                    path: target.clone(),
++                    kind: icons::kind_of(&name, true),
++                    origin: classify(&target),
++                    name,
++                    is_dir: true,
++                    is_link: false,
++                    size: 0,
++                    modified: Some(std::time::SystemTime::now()),
++                    touches: 0,
++                    creator: None,
++                    by_agent: false,
++                    predates_ledger: false,
++                    hidden: false,
++                };
++                self.entries_ver = self.entries_ver.wrapping_add(1);
+                 let pane = self.pane(side);
++                pane.entries.push(entry);
++                pane.entries.sort_by(|a, b| {
++                    b.is_dir
++                        .cmp(&a.is_dir)
++                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
++                });
+                 if let Some(idx) = pane.entries.iter().position(|e| e.path == target) {
+                     pane.cursor = Some(idx);
+                     let text = pane.entries[idx].name.clone();
+@@ -2709,6 +2759,7 @@ impl eframe::App for App {
+         // 首帧耗时：图标光栅化、字体、第一张缩略图都在这一帧里。
+         // 它决定窗口「出来」的那一下顺不顺。
+         let t_frame = std::time::Instant::now();
++        self.poll_bg(ui.ctx());
+ 
+         // Alt+F4、任务栏右键关闭、系统退出——这些都不经过标题栏那个按钮，
+         // 所以它们也要过同一道关。否则「有活干时别直接退」只挡了一半入口，
+@@ -2775,7 +2826,7 @@ impl eframe::App for App {
+             // facts 还是空的（账本延到首帧之后才读），于是所有文件都是
+             // 「不是 agent 建的」。facts 到手了却不重算，界面就永远不变紫——
+             // 这一条是「启动瘦身」那次改动带进来的回归，靠演示账本才照出来。
+-            self.load_all();
++            self.reload();
+ 
+             // QA 选中的旋钮要在这里再设一次。
+             //
+@@ -6058,7 +6109,7 @@ fn pane_ui(
+                         rect.left_center() + vec2(13.0, 0.0),
+                         vec2(14.0, 14.0),
+                     );
+-                    paint_kind(ui.painter(), ui.ctx(), icons, icon_rect, e.kind);
++                    paint_kind(ui.painter(), ui.ctx(), icons, icon_rect, &e.path, e.is_dir, e.kind);
+                     // 被记账碰过的，在图标右上角点一个小点（不占位、不用颜色）
+                     if e.touches > 0 && !e.is_dir {
+                         painter.circle_filled(
+@@ -6214,6 +6265,8 @@ fn grid_rows(
+                 &ctx,
+                 icons,
+                 thumb_box.shrink(thumb_box.width() * 0.22),
++                &path,
++                true,
+                 icons::FileKind::Folder,
+             );
+         } else if thumbs::is_image(&path) {
+@@ -6239,6 +6292,8 @@ fn grid_rows(
+                     &ctx,
+                     icons,
+                     thumb_box.shrink(thumb_box.width() * 0.22),
++                    &path,
++                    is_dir,
+                     icons::kind_of(&name, is_dir),
+                 ),
+             }
+@@ -6249,6 +6304,8 @@ fn grid_rows(
+                 &ctx,
+                 icons,
+                 thumb_box.shrink(thumb_box.width() * 0.22),
++                &path,
++                is_dir,
+                 icons::kind_of(&name, is_dir),
+             );
+         }
+@@ -6433,7 +6490,11 @@ mod tests {
+     #[test]
+     fn crumb_segments_do_not_double_the_separator() {
+         let sep = std::path::MAIN_SEPARATOR;
+-        let p = PathBuf::from(format!("/{sep}home{sep}me"));
++        let p = if cfg!(windows) {
++            PathBuf::from(format!("C:{sep}home{sep}me"))
++        } else {
++            PathBuf::from(format!("/{sep}home{sep}me"))
++        };
+         let mut chain: Vec<PathBuf> = p.ancestors().map(|x| x.to_path_buf()).collect();
+         chain.reverse();
+         let joined: String = chain
+@@ -6790,8 +6851,14 @@ fn paint_kind(
+     ctx: &egui::Context,
+     icons: &mut svg_icons::Icons,
+     rect: egui::Rect,
++    path: &Path,
++    is_dir: bool,
+     kind: icons::FileKind,
+ ) {
++    // Windows 上优先用系统为这个扩展名注册的图标；取不到才回退到 Lucide。
++    if shell_icons::paint(painter, ctx, path, is_dir, rect) {
++        return;
++    }
+     svg_icons::paint(
+         painter,
+         ctx,
+@@ -6834,7 +6901,7 @@ fn transfer_paths(
+     let kind = if cut { transfer::Kind::Move } else { transfer::Kind::Copy };
+     let cancel = std::sync::atomic::AtomicBool::new(false);
+     let (moved, problems, _) =
+-        transfer::run_job(&paths, dest, kind, &|_| {}, &|_| {}, &|_| {}, &cancel, |_, _| {});
++        transfer::run_job(&paths, dest, kind, platform::CopyMode::from_env(), &|_| {}, &|_| {}, &|_| {}, &cancel, |_, _| {});
+     (moved, problems.into_iter().next())
+ }
+ 
+diff --git a/crates/gui/src/platform.rs b/crates/gui/src/platform.rs
+index 2b69e0e..cb05f54 100644
+--- a/crates/gui/src/platform.rs
++++ b/crates/gui/src/platform.rs
+@@ -10,40 +10,89 @@
+ 
+ use std::path::Path;
+ 
+-/// 复制一个文件，或整个目录（递归，保留结构）。
++/// 复制引擎在独立的 `skyarchive-transfer` crate 里。
+ ///
+-/// `cp -a` 的等价物。符号链接按内容复制，不复制链接本身——
+-/// 用户拖一个软链过去，期望的是拿到那份内容。
++/// 这里保留一层薄包装，原因是界面层已经在很多地方用 `platform::Phase` /
++/// `platform::copy_path_paced`；把引擎抽出去之后，只需要换实现，不动调用点。
++pub use skyarchive_transfer::{auto_parallelism, CopyMode, Phase};
++#[cfg(test)]
++pub use skyarchive_transfer::PACED_ABOVE;
++
++static DONT_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// 复制一个文件或整个目录。默认快速模式：只核对大小，不逐字节比较。
++#[allow(dead_code)]
+ pub fn copy_path(src: &Path, dst: &Path) -> std::io::Result<()> {
+-    copy_path_paced(src, dst, &|_| {}, &|_| {}, &|_| {}, &DONT_CANCEL)
++    copy_path_paced(src, dst, CopyMode::Fast, &|_| {}, &|_| {}, &|_| {}, &DONT_CANCEL)
+ }
+ 
+-/// 永不为真的取消标志，给不需要取消的调用点用。
+-static DONT_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++/// 带进度、取消和模式选择的复制。真正的实现见 `skyarchive-transfer`。
++#[allow(clippy::too_many_arguments)]
++pub fn copy_path_paced(
++    src: &Path,
++    dst: &Path,
++    mode: CopyMode,
++    phase: &(dyn Fn(Phase) + Sync),
++    progress: &(dyn Fn(u64) + Sync),
++    verify_progress: &(dyn Fn(u64) + Sync),
++    cancel: &std::sync::atomic::AtomicBool,
++) -> std::io::Result<()> {
++    let parallelism = std::env::var("SKYARC_COPY_THREADS")
++        .ok()
++        .and_then(|s| s.parse::<usize>().ok())
++        .unwrap_or(0)
++        .clamp(0, 64);
++    let opts = skyarchive_transfer::Options {
++        mode,
++        parallelism,
++        ..Default::default()
++    };
++    let is_dir = std::fs::symlink_metadata(src)
++        .map(|m| m.is_dir())
++        .unwrap_or(false);
++    if is_dir {
++        skyarchive_transfer::copy_path_parallel(
++            src,
++            dst,
++            opts,
++            cancel,
++            phase,
++            progress,
++            verify_progress,
++        )
++    } else {
++        skyarchive_transfer::copy_path(
++            src,
++            dst,
++            opts,
++            cancel,
++            phase,
++            progress,
++            verify_progress,
++        )
++    }
++}
+ 
+-/// 多大的文件才值得自己分块搬。
+-///
+-/// 小文件走 `std::fs::copy`：它在 Linux 上会落到 `copy_file_range`（内核态复制，
+-/// 常常连同是 reflink），几十 KB 的东西用它最快，还顺手带走了权限和时间戳。
+-///
+-/// 大文件必须自己读自己写，因为**快的那条路不报进度**——用户看着一个 4 GB 的
+-/// 窗口十几秒不动，只能判断成卡死了。用 1 MiB 的块，在 SSD 上仍然能跑到
+-/// 每秒一两 GB，代价可以忽略。
+-pub const PACED_ABOVE: u64 = 8 << 20;
+-const CHUNK: usize = 1 << 20;
++/// 移动一个文件或目录。同卷改名，跨卷复制 + 删除。
++pub fn move_path(src: &Path, dst: &Path) -> std::io::Result<()> {
++    skyarchive_transfer::move_path(
++        src,
++        dst,
++        skyarchive_transfer::Options::fast(),
++        &DONT_CANCEL,
++        &|_| {},
++        &|_| {},
++        &|_| {},
++    )
++}
+ 
+-/// 搬运的两个阶段。搬完还要读回来核一遍——那一步用户也要看得见，
+-/// 否则 4 GB 复制完界面停住几秒，看着像又卡了。
+-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+-pub enum Phase {
+-    #[default]
+-    Writing,
+-    Verifying,
++/// 删除文件或整个目录。
++pub fn remove_path(p: &Path) -> std::io::Result<()> {
++    skyarchive_transfer::remove_path(p)
+ }
+ 
+-/// 把一个文件读完算 sha256，边走边能取消、边报进度。
+-///
+-/// 用 sha2 而不是自己写：账本里那套也是 Sha256，两边的哈希可以直接比对。
++/// 把一个文件读完算 sha256。保留在界面层，给测试和以后需要内容指纹的地方用。
++#[allow(dead_code)]
+ pub fn hash_file(
+     path: &Path,
+     cancel: &std::sync::atomic::AtomicBool,
+@@ -55,7 +104,7 @@ pub fn hash_file(
+ 
+     let mut f = std::fs::File::open(path)?;
+     let mut h = Sha256::new();
+-    let mut buf = vec![0u8; CHUNK];
++    let mut buf = vec![0u8; 1 << 20];
+     let mut total = 0u64;
+     loop {
+         if cancel.load(Ordering::Relaxed) {
+@@ -74,168 +123,6 @@ pub fn hash_file(
+     }
+     Ok((format!("{:x}", h.finalize()), total))
+ }
+-
+-/// 复制，边走边报进度，中途能被取消，**搬完还要核一遍**。
+-///
+-/// `progress` 收到的是「这次新增了多少字节」（两个阶段都会报），累计由调用方算。
+-///
+-/// 校验不是可选项：磁盘满、U 盘被拔、写入静默失败都会产出
+-/// 「大小对、内容坏」的文件，而且不报错。一个宣称「知道这份数据是什么」的工具，
+-/// 自己搬出来的东西却不敢担保，账本做得再硬也白搭。
+-///
+-/// 代价是 4 GB 要多读一遍（几秒）。值得——没有它我们只是「声称」搬对了。
+-pub fn copy_path_paced(
+-    src: &Path,
+-    dst: &Path,
+-    phase: &dyn Fn(Phase),
+-    progress: &dyn Fn(u64),
+-    verify_progress: &dyn Fn(u64),
+-    cancel: &std::sync::atomic::AtomicBool,
+-) -> std::io::Result<()> {
+-    use std::sync::atomic::Ordering;
+-
+-    let md = std::fs::metadata(src)?;
+-    if md.is_dir() {
+-        std::fs::create_dir_all(dst)?;
+-        for entry in std::fs::read_dir(src)? {
+-            let entry = entry?;
+-            copy_path_paced(
+-                &entry.path(),
+-                &dst.join(entry.file_name()),
+-                phase,
+-                progress,
+-                verify_progress,
+-                cancel,
+-            )?;
+-            if cancel.load(Ordering::Relaxed) {
+-                return Err(std::io::Error::new(
+-                    std::io::ErrorKind::Interrupted,
+-                    "已取消",
+-                ));
+-            }
+-        }
+-        return Ok(());
+-    }
+-
+-    // 符号链接：复制链接本身，不跟随。跟随的话一个指向 / 的链接会把整盘拷走。
+-    let smd = std::fs::symlink_metadata(src)?;
+-    if smd.file_type().is_symlink() {
+-        #[cfg(unix)]
+-        {
+-            let target = std::fs::read_link(src)?;
+-            let _ = std::fs::remove_file(dst);
+-            std::os::unix::fs::symlink(target, dst)?;
+-            progress(0);
+-            return Ok(());
+-        }
+-        #[cfg(not(unix))]
+-        {
+-            std::fs::copy(src, dst)?;
+-            progress(0);
+-            return Ok(());
+-        }
+-    }
+-
+-    let size = md.len();
+-    phase(Phase::Writing);
+-
+-    // 大文件边读边算源哈希（几乎免费）；小文件交给内核拷，之后再读一遍算
+-    let src_sha: String = if size < PACED_ABOVE {
+-        std::fs::copy(src, dst)?;
+-        progress(size);
+-        hash_file(src, cancel, &|_| {})?.0
+-    } else {
+-        use sha2::{Digest, Sha256};
+-        use std::io::{Read, Write};
+-        let mut r = std::fs::File::open(src)?;
+-        let mut w = std::fs::File::create(dst)?;
+-        let mut buf = vec![0u8; CHUNK];
+-        let mut hasher = Sha256::new();
+-        let mut moved = 0u64;
+-        loop {
+-            if cancel.load(Ordering::Relaxed) {
+-                drop(w);
+-                let _ = std::fs::remove_file(dst);
+-                return Err(std::io::Error::new(
+-                    std::io::ErrorKind::Interrupted,
+-                    "已取消",
+-                ));
+-            }
+-            let n = match r.read(&mut buf) {
+-                Ok(0) => break,
+-                Ok(n) => n,
+-                Err(e) => {
+-                    drop(w);
+-                    let _ = std::fs::remove_file(dst);
+-                    return Err(e);
+-                }
+-            };
+-            if let Err(e) = w.write_all(&buf[..n]) {
+-                drop(w);
+-                let _ = std::fs::remove_file(dst);
+-                return Err(e);
+-            }
+-            hasher.update(&buf[..n]);
+-            moved += n as u64;
+-            progress(n as u64);
+-        }
+-        w.flush()?;
+-        // 必须落盘再核：不 sync 的话读回来的是页缓存，
+-        // 校验的是「我刚才写的对不对」，不是「盘上到底存了什么」
+-        w.sync_all()?;
+-        let _ = std::fs::set_permissions(dst, md.permissions());
+-        if moved != size {
+-            let _ = std::fs::remove_file(dst);
+-            return Err(std::io::Error::other(format!(
+-                "复制过程中源文件变了：{size} -> {moved}"
+-            )));
+-        }
+-        format!("{:x}", hasher.finalize())
+-    };
+-
+-    phase(Phase::Verifying);
+-    let (dst_sha, dst_len) = match hash_file(dst, cancel, verify_progress) {
+-        Ok(v) => v,
+-        Err(e) => {
+-            let _ = std::fs::remove_file(dst);
+-            return Err(e);
+-        }
+-    };
+-    if dst_len != size || dst_sha != src_sha {
+-        let _ = std::fs::remove_file(dst);
+-        return Err(std::io::Error::other(format!(
+-            "搬完校验不通过（源 {size} 字节 {}，目标 {dst_len} 字节 {}）——目标已删，源文件没动",
+-            &src_sha[..12.min(src_sha.len())],
+-            &dst_sha[..12.min(dst_sha.len())],
+-        )));
+-    }
+-    Ok(())
+-}
+-
+-/// 移动一个文件或目录。
+-///
+-/// 同一卷上就是改名，瞬间完成；跨卷（比如从 / 到 U 盘）改名会失败，
+-/// 退回复制 + 删除。`mv` 也是这么干的。
+-pub fn move_path(src: &Path, dst: &Path) -> std::io::Result<()> {
+-    match std::fs::rename(src, dst) {
+-        Ok(()) => Ok(()),
+-        Err(_) => {
+-            copy_path(src, dst)?;
+-            remove_path(src)
+-        }
+-    }
+-}
+-
+-/// 删除一个文件或整个目录。
+-pub fn remove_path(p: &Path) -> std::io::Result<()> {
+-    let md = std::fs::symlink_metadata(p)?;
+-    if md.is_dir() {
+-        std::fs::remove_dir_all(p)
+-    } else {
+-        std::fs::remove_file(p)
+-    }
+-}
+-
+ /// 移入系统回收站。
+ ///
+ /// Linux 走 `gio trash`：它会按 XDG 规范写 `.trashinfo`，将来「从回收站恢复」
+diff --git a/crates/gui/src/shell_icons.rs b/crates/gui/src/shell_icons.rs
+new file mode 100644
+index 0000000..3a3b5c2
+--- /dev/null
++++ b/crates/gui/src/shell_icons.rs
+@@ -0,0 +1,267 @@
++//! Windows 系统图标。
++//!
++//! 文件/文件夹图标不再自己画：交给 Shell，取系统为这个扩展名注册的图标。
++//! 好处是 DOCX 就是 Office 的 DOCX、HTML 就是浏览器的 HTML、文件夹就是
++//! 资源管理器里那个文件夹——用户不用重新学一套图标语言。
++//!
++//! 非 Windows 平台返回 false，调用方回退到原来的 Lucide。
++
++use std::path::Path;
++
++/// 成功画了系统图标返回 true；没取到返回 false，调用方回退。
++#[cfg(windows)]
++pub fn paint(
++    painter: &egui::Painter,
++    ctx: &egui::Context,
++    path: &Path,
++    is_dir: bool,
++    rect: egui::Rect,
++) -> bool {
++    let ppp = ctx.pixels_per_point();
++    let px = (rect.width().min(rect.height()) * ppp).round().clamp(16.0, 64.0) as u32;
++    let Some(tex) = texture(ctx, path, is_dir, px) else {
++        return false;
++    };
++    painter.image(
++        tex.id(),
++        rect,
++        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
++        egui::Color32::WHITE,
++    );
++    true
++}
++
++#[cfg(not(windows))]
++pub fn paint(
++    _painter: &egui::Painter,
++    _ctx: &egui::Context,
++    _path: &Path,
++    _is_dir: bool,
++    _rect: egui::Rect,
++) -> bool {
++    false
++}
++
++#[cfg(windows)]
++fn texture(
++    ctx: &egui::Context,
++    path: &Path,
++    is_dir: bool,
++    px: u32,
++) -> Option<egui::TextureHandle> {
++    use std::cell::RefCell;
++    use std::collections::HashMap;
++
++    thread_local! {
++        static CACHE: RefCell<HashMap<(String, bool, u32), egui::TextureHandle>> =
++            RefCell::new(HashMap::new());
++    }
++
++    let key = if is_dir {
++        path.to_string_lossy().to_lowercase()
++    } else {
++        path.extension()
++            .map(|e| e.to_string_lossy().to_lowercase())
++            .filter(|e| !e.is_empty())
++            .unwrap_or_else(|| "<none>".into())
++    };
++    if let Some(tex) = CACHE.with(|c| c.borrow().get(&(key.clone(), is_dir, px)).cloned()) {
++        return Some(tex);
++    }
++
++    let img = load_image(path, is_dir, px)?;
++    let tex = ctx.load_texture(
++        format!("shell/{key}/{px}"),
++        img,
++        egui::TextureOptions::LINEAR,
++    );
++    CACHE.with(|c| {
++        c.borrow_mut().insert((key, is_dir, px), tex.clone());
++    });
++    Some(tex)
++}
++
++#[cfg(windows)]
++fn load_image(path: &Path, is_dir: bool, px: u32) -> Option<egui::ColorImage> {
++    use std::ffi::c_void;
++    use std::mem::{size_of, zeroed};
++    use std::os::windows::ffi::OsStrExt;
++    use std::sync::Once;
++
++
++    use windows_sys::Win32::Graphics::Gdi::{
++        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
++        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
++    };
++    use windows_sys::Win32::Storage::FileSystem::{
++        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
++    };
++    use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
++    use windows_sys::Win32::UI::Shell::{
++        SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON,
++        SHGFI_USEFILEATTRIBUTES,
++    };
++    use windows_sys::Win32::UI::WindowsAndMessaging::{
++        DestroyIcon, DrawIconEx, DI_NORMAL, HICON,
++    };
++
++    static COM: Once = Once::new();
++    COM.call_once(|| unsafe {
++        let _ = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED as u32);
++    });
++
++    fn wide(p: &Path) -> Vec<u16> {
++        p.as_os_str()
++            .encode_wide()
++            .chain(std::iter::once(0))
++            .collect()
++    }
++
++    fn query(path: &Path, is_dir: bool, px: u32) -> HICON {
++        let mut info: SHFILEINFOW = unsafe { zeroed() };
++        let flags = SHGFI_ICON | if px > 24 { SHGFI_LARGEICON } else { SHGFI_SMALLICON };
++        let w = wide(path);
++        let attrs = if is_dir {
++            FILE_ATTRIBUTE_DIRECTORY
++        } else {
++            FILE_ATTRIBUTE_NORMAL
++        };
++        let got = unsafe {
++            SHGetFileInfoW(
++                w.as_ptr(),
++                attrs,
++                &mut info,
++                size_of::<SHFILEINFOW>() as u32,
++                flags,
++            )
++        };
++        if got != 0 && !info.hIcon.is_null() {
++            return info.hIcon;
++        }
++        // 文件已不存在时，用扩展名 + USEFILEATTRIBUTES 让 Shell 按关联给图标。
++        let fake = path
++            .file_name()
++            .map(Path::new)
++            .unwrap_or_else(|| Path::new("file"));
++        let w = wide(fake);
++        let got = unsafe {
++            SHGetFileInfoW(
++                w.as_ptr(),
++                attrs,
++                &mut info,
++                size_of::<SHFILEINFOW>() as u32,
++                flags | SHGFI_USEFILEATTRIBUTES,
++            )
++        };
++        if got != 0 && !info.hIcon.is_null() {
++            info.hIcon
++        } else {
++            std::ptr::null_mut()
++        }
++    }
++
++    let hicon = query(path, is_dir, px);
++    if hicon.is_null() {
++        return None;
++    }
++
++    let mut bmi: BITMAPINFO = unsafe { zeroed() };
++    bmi.bmiHeader = BITMAPINFOHEADER {
++        biSize: size_of::<BITMAPINFOHEADER>() as u32,
++        biWidth: px as i32,
++        biHeight: -(px as i32),
++        biPlanes: 1,
++        biBitCount: 32,
++        biCompression: BI_RGB,
++        ..unsafe { zeroed() }
++    };
++    let mut bits: *mut c_void = std::ptr::null_mut();
++    let hdc: HDC = unsafe { CreateCompatibleDC(std::ptr::null_mut()) };
++    let hbm: HBITMAP = unsafe {
++        CreateDIBSection(
++            hdc,
++            &bmi,
++            DIB_RGB_COLORS,
++            &mut bits,
++            std::ptr::null_mut(),
++            0,
++        )
++    };
++    if hdc.is_null() || hbm.is_null() || bits.is_null() {
++        unsafe {
++            DestroyIcon(hicon);
++            if !hbm.is_null() {
++                DeleteObject(hbm as HGDIOBJ);
++            }
++            if !hdc.is_null() {
++                DeleteDC(hdc);
++            }
++        }
++        return None;
++    }
++    let old = unsafe { SelectObject(hdc, hbm as HGDIOBJ) };
++    unsafe {
++        DrawIconEx(
++            hdc,
++            0,
++            0,
++            hicon,
++            px as i32,
++            px as i32,
++            0,
++            std::ptr::null_mut(),
++            DI_NORMAL,
++        );
++    }
++    // 必须在 DeleteObject 之前把 DIB 像素拷出来。
++    let len = (px * px * 4) as usize;
++    let mut px_data = unsafe { std::slice::from_raw_parts(bits as *const u8, len) }.to_vec();
++    unsafe {
++        SelectObject(hdc, old);
++        DeleteObject(hbm as HGDIOBJ);
++        DeleteDC(hdc);
++        DestroyIcon(hicon);
++    }
++    // BGRA -> RGBA
++    for c in px_data.chunks_exact_mut(4) {
++        c.swap(0, 2);
++    }
++    Some(egui::ColorImage::from_rgba_unmultiplied(
++        [px as usize, px as usize],
++        &px_data,
++    ))
++}
++#[cfg(all(test, windows))]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn system_icons_load_for_common_types() {
++        let d = std::env::temp_dir().join(format!("skyarc-shell-icons-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&d);
++        std::fs::create_dir_all(&d).unwrap();
++        let dir = d.join("folder");
++        std::fs::create_dir_all(&dir).unwrap();
++        for name in ["a.docx", "a.html", "a.png", "a.pdf", "a.zip"] {
++            std::fs::write(d.join(name), b"x").unwrap();
++        }
++        for (path, is_dir) in [
++            (d.join("a.docx"), false),
++            (d.join("a.html"), false),
++            (d.join("a.png"), false),
++            (d.join("a.pdf"), false),
++            (d.join("a.zip"), false),
++            (dir.clone(), true),
++        ] {
++            let img = load_image(&path, is_dir, 32)
++                .unwrap_or_else(|| panic!("没取到系统图标：{}", path.display()));
++            assert!(img.pixels.iter().any(|p| p.a() > 0), "图标全透明：{}", path.display());
++            assert!(
++                img.pixels.iter().any(|p| p.a() > 0 && (p.r() > 0 || p.g() > 0 || p.b() > 0)),
++                "图标是全黑：{}",
++                path.display()
++            );
++        }
++        let _ = std::fs::remove_dir_all(&d);
++    }
++}
+\ No newline at end of file
+diff --git a/crates/gui/src/transfer.rs b/crates/gui/src/transfer.rs
+index 3286f8d..41dfd81 100644
+--- a/crates/gui/src/transfer.rs
++++ b/crates/gui/src/transfer.rs
+@@ -5,9 +5,10 @@
+ //!
+ //! 设计上只做三件必要的事，不引异步运行时（tokio 那套在这里是纯负担）：
+ //!
+-//! 1. **一个工作线程**，从 channel 收任务。多次操作自然排队，不并发搬同一个盘
+-//!    （并发搬反而更慢：磁头/队列在打架）。
+-//! 2. **进度用一把锁共享**。worker 每搬 1 MiB 写一次，界面每帧读一次。
++//! 1. **一个任务线程**，从 channel 收任务；多次用户操作自然排队。
++//!    单个目录内部由 skyarchive-transfer 按 SKYARC_COPY_THREADS（默认 4）
++//!    并发搬文件；单个大文件仍然只有一个 worker，不切片并行。
++//! 2. **进度用一把锁共享**。worker 每搬一块（默认 4 MiB）写一次，界面每帧读一次。
+ //!    锁只在加一个数字时持有，不会被 IO 拖住。
+ //! 3. **取消用原子标志**，合作式：每块检查一次。取消时把写了半个的目标文件删掉，
+ //!    不留残骸在别人的目录里。
+@@ -52,6 +53,8 @@ pub struct Job {
+     /// 搬到哪一栏。进度就显示在那一栏的状态条上——文件正往那儿写。
+     pub dest_pane: usize,
+     pub kind: Kind,
++    /// 快速 / 校验。默认快速，`SKYARC_VERIFY=1` 可切校验。
++    pub mode: platform::CopyMode,
+     pub via: Via,
+ }
+ 
+@@ -150,21 +153,17 @@ pub fn run_job(
+     paths: &[PathBuf],
+     dest: &Path,
+     kind: Kind,
+-    phase: &dyn Fn(platform::Phase),
+-    progress: &dyn Fn(u64),
+-    verify_progress: &dyn Fn(u64),
++    mode: platform::CopyMode,
++    phase: &(dyn Fn(platform::Phase) + Sync),
++    progress: &(dyn Fn(u64) + Sync),
++    verify_progress: &(dyn Fn(u64) + Sync),
+     cancel: &AtomicBool,
+-    mut on_item: impl FnMut(usize, &str),
++    on_item: impl FnMut(usize, &str) + Send,
+ ) -> (Vec<(PathBuf, PathBuf)>, Vec<String>, bool) {
+-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+-    let mut problems: Vec<String> = Vec::new();
+-    let mut cancelled = false;
+-
++    // 先把「真正要处理的项 + 最终目标名」定下来。
++    // 同名不覆盖的检查必须在并发之前做，否则两个 worker 会抢同一个名字。
++    let mut jobs: Vec<(usize, PathBuf, PathBuf, String)> = Vec::new();
+     for (i, src) in paths.iter().enumerate() {
+-        if cancel.load(Ordering::Relaxed) {
+-            cancelled = true;
+-            break;
+-        }
+         // 拖回原目录 / 粘到原目录：跳过。不跳会凭空多出一个「xxx 副本」。
+         if src.parent() == Some(dest) {
+             continue;
+@@ -173,22 +172,49 @@ pub fn run_job(
+             continue;
+         };
+         let name_str = name.to_string_lossy().into_owned();
+-        on_item(i, &name_str);
+-
+         let mut target = dest.join(&name);
+-        // 同名不覆盖：覆盖不可逆，不该由一次拖拽决定
+         if target.exists() {
+             target = unique_path(&target);
+         }
++        jobs.push((i, src.clone(), target, name_str));
++    }
++    if jobs.is_empty() {
++        return (Vec::new(), Vec::new(), false);
++    }
+ 
+-        let r = match kind {
+-            Kind::Copy => {
+-                platform::copy_path_paced(src, &target, phase, progress, verify_progress, cancel)
+-            }
+-            Kind::Move => move_paced(src, &target, phase, progress, verify_progress, cancel),
+-        };
+-        match r {
+-            Ok(()) => moved.push((src.clone(), target)),
++    let all_files = jobs.iter().all(|(_, src, _, _)| {
++        std::fs::symlink_metadata(src)
++            .map(|m| m.is_file())
++            .unwrap_or(false)
++    });
++
++    let on_item = Mutex::new(on_item);
++    if all_files && jobs.len() > 1 {
++        return run_parallel(
++            &jobs,
++            kind,
++            mode,
++            phase,
++            progress,
++            verify_progress,
++            cancel,
++            &on_item,
++        );
++    }
++
++    let mut moved = Vec::new();
++    let mut problems = Vec::new();
++    let mut cancelled = false;
++    for (i, src, target, name_str) in jobs {
++        if cancel.load(Ordering::Relaxed) {
++            cancelled = true;
++            break;
++        }
++        if let Ok(mut f) = on_item.lock() {
++            f(i, &name_str);
++        }
++        match copy_one(&src, &target, kind, mode, phase, progress, verify_progress, cancel) {
++            Ok(()) => moved.push((src, target)),
+             Err(e) => {
+                 if e.kind() == std::io::ErrorKind::Interrupted {
+                     cancelled = true;
+@@ -201,6 +227,121 @@ pub fn run_job(
+     (moved, problems, cancelled)
+ }
+ 
++#[allow(clippy::too_many_arguments)]
++fn run_parallel<F>(
++    jobs: &[(usize, PathBuf, PathBuf, String)],
++    kind: Kind,
++    mode: platform::CopyMode,
++    phase: &(dyn Fn(platform::Phase) + Sync),
++    progress: &(dyn Fn(u64) + Sync),
++    verify_progress: &(dyn Fn(u64) + Sync),
++    cancel: &AtomicBool,
++    on_item: &Mutex<F>,
++) -> (Vec<(PathBuf, PathBuf)>, Vec<String>, bool)
++where
++    F: FnMut(usize, &str) + Send,
++{
++    use std::collections::VecDeque;
++    use std::sync::atomic::AtomicUsize;
++
++    let queue = Mutex::new((0..jobs.len()).collect::<VecDeque<usize>>());
++    let ok: Mutex<Vec<usize>> = Mutex::new(Vec::new());
++    let errs: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
++    let done = AtomicUsize::new(0);
++
++    let env_threads = std::env::var("SKYARC_COPY_THREADS")
++        .ok()
++        .and_then(|s| s.parse::<usize>().ok())
++        .unwrap_or(0);
++    let wanted = if env_threads == 0 {
++        platform::auto_parallelism(
++            jobs.first()
++                .and_then(|(_, _, dst, _)| dst.parent())
++                .unwrap_or_else(|| std::path::Path::new(".")),
++        )
++    } else {
++        env_threads
++    };
++    let threads = wanted.max(1).min(jobs.len());
++
++    std::thread::scope(|scope| {
++        for _ in 0..threads {
++            let _ = scope.spawn(|| loop {
++                if cancel.load(Ordering::Relaxed) {
++                    break;
++                }
++                let idx = {
++                    let Ok(mut q) = queue.lock() else { break };
++                    q.pop_front()
++                };
++                let Some(idx) = idx else { break };
++                let (_, src, target, name) = &jobs[idx];
++
++                let n = done.fetch_add(1, Ordering::Relaxed);
++                if let Ok(mut f) = on_item.lock() {
++                    f(n, name);
++                }
++
++                match copy_one(
++                    src,
++                    target,
++                    kind,
++                    mode,
++                    phase,
++                    progress,
++                    verify_progress,
++                    cancel,
++                ) {
++                    Ok(()) => {
++                        if let Ok(mut v) = ok.lock() {
++                            v.push(idx);
++                        }
++                    }
++                    Err(e) => {
++                        if e.kind() == std::io::ErrorKind::Interrupted {
++                            cancel.store(true, Ordering::Relaxed);
++                            break;
++                        }
++                        if let Ok(mut v) = errs.lock() {
++                            v.push((idx, format!("{name}：{e}")));
++                        }
++                    }
++                }
++            });
++        }
++    });
++
++    let cancelled = cancel.load(Ordering::Relaxed);
++    let mut done_idx = ok.into_inner().unwrap_or_default();
++    done_idx.sort_unstable();
++    let moved = done_idx
++        .into_iter()
++        .map(|i| (jobs[i].1.clone(), jobs[i].2.clone()))
++        .collect();
++    let mut errors = errs.into_inner().unwrap_or_default();
++    errors.sort_by_key(|(i, _)| *i);
++    let problems = errors.into_iter().map(|(_, e)| e).collect();
++    (moved, problems, cancelled)
++}
++
++#[allow(clippy::too_many_arguments)]
++fn copy_one(
++    src: &Path,
++    target: &Path,
++    kind: Kind,
++    mode: platform::CopyMode,
++    phase: &(dyn Fn(platform::Phase) + Sync),
++    progress: &(dyn Fn(u64) + Sync),
++    verify_progress: &(dyn Fn(u64) + Sync),
++    cancel: &AtomicBool,
++) -> std::io::Result<()> {
++    match kind {
++        Kind::Copy => {
++            platform::copy_path_paced(src, target, mode, phase, progress, verify_progress, cancel)
++        }
++        Kind::Move => move_paced(src, target, mode, phase, progress, verify_progress, cancel),
++    }
++}
+ fn worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>) {
+     while let Ok(job) = rx.recv() {
+         let kind = job.kind;
+@@ -273,6 +414,7 @@ fn worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>) {
+             &job.paths,
+             &job.dest,
+             kind,
++            job.mode,
+             &phase_cb,
+             &cb,
+             &verify_cb,
+@@ -320,9 +462,10 @@ fn worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>) {
+ fn move_paced(
+     src: &Path,
+     dst: &Path,
+-    phase: &dyn Fn(platform::Phase),
+-    progress: &dyn Fn(u64),
+-    verify_progress: &dyn Fn(u64),
++    mode: platform::CopyMode,
++    phase: &(dyn Fn(platform::Phase) + Sync),
++    progress: &(dyn Fn(u64) + Sync),
++    verify_progress: &(dyn Fn(u64) + Sync),
+     cancel: &AtomicBool,
+ ) -> std::io::Result<()> {
+     match std::fs::rename(src, dst) {
+@@ -340,7 +483,7 @@ fn move_paced(
+             // .part 残片，而不是丢一个文件。
+             let tmp = part_path(dst);
+             let _ = std::fs::remove_file(&tmp);
+-            platform::copy_path_paced(src, &tmp, phase, progress, verify_progress, cancel)?;
++            platform::copy_path_paced(src, &tmp, mode, phase, progress, verify_progress, cancel)?;
+             if let Err(e) = std::fs::rename(&tmp, dst) {
+                 let _ = std::fs::remove_file(&tmp);
+                 return Err(e);
+@@ -403,6 +546,7 @@ mod tests {
+             &[src_dir.join("big.bin")],
+             &dst_dir,
+             Kind::Copy,
++            platform::CopyMode::Fast,
+             &|_| {},
+             &|n| {
+                 s2.fetch_add(n, Ordering::Relaxed);
+@@ -445,6 +589,7 @@ mod tests {
+             &[src_dir.join("huge.bin")],
+             &dst_dir,
+             Kind::Copy,
++            platform::CopyMode::Fast,
+             &|_| {},
+             &|_| {},
+             &|_| {},
+@@ -477,6 +622,7 @@ mod tests {
+             &[a.join("x.txt")],
+             &b,
+             Kind::Copy,
++            platform::CopyMode::Fast,
+             &|_| {},
+             &|_| {},
+             &|_| {},
+@@ -518,6 +664,7 @@ mod tests {
+             &[a.join("small.txt"), a.join("big.bin")],
+             &b,
+             Kind::Copy,
++            platform::CopyMode::Fast,
+             &|_| {},
+             &|_| {},
+             &|_| {},
+@@ -565,6 +712,7 @@ mod tests {
+             &[a.join("x.txt")],
+             &b,
+             Kind::Copy,
++            platform::CopyMode::Fast,
+             &|_| {},
+             &|_| {},
+             &|_| {},
+diff --git a/crates/transfer/Cargo.toml b/crates/transfer/Cargo.toml
+new file mode 100644
+index 0000000..4b7fcc5
+--- /dev/null
++++ b/crates/transfer/Cargo.toml
+@@ -0,0 +1,19 @@
++[package]
++name = "skyarchive-transfer"
++description = "天网档案的搬运引擎：快速复制、可选校验、跨卷移动"
++version.workspace = true
++edition.workspace = true
++license.workspace = true
++authors.workspace = true
++
++[dependencies]
++
++[target.'cfg(windows)'.dependencies]
++windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl"] }
++
++[target.'cfg(target_os = "linux")'.dependencies]
++libc = "0.2"
++
++[[bin]]
++name = "transfer-bench"
++path = "src/bin/transfer_bench.rs"
+\ No newline at end of file
+diff --git a/crates/transfer/README.md b/crates/transfer/README.md
+new file mode 100644
+index 0000000..d5ffa52
+--- /dev/null
++++ b/crates/transfer/README.md
+@@ -0,0 +1,64 @@
++# skyarchive-transfer
++
++天网档案的搬运引擎。只做文件复制/移动，不依赖界面。
++
++## 两条路径
++
++| 模式 | 行为 | 用途 |
++|---|---|---|
++| `Fast`（默认） | 系统原生复制 / 块克隆 / 稀疏复制；只核对大小 | 日常复制/移动 |
++| `Verify` | 复制完逐字节比较源和目标 | 需要证明搬对了 |
++
++环境变量：
++
++- `SKYARC_VERIFY=1`：界面里的搬运切到校验模式
++- `SKYARC_COPY_THREADS=N`：并发线程数。`0`/不设 = 自动判断，范围 1～64
++
++自动并发：
++
++- 机械盘 / 移动盘 / 网络盘：2
++- SSD / NVMe：8
++- 大量小文件（平均 < 1 MiB）：最多 4
++- 单个大文件：1（不切片并行）
++
++## 已实现
++
++- Windows `CopyFileExW`，保留进度/取消，失败回退手写循环
++- Windows 长路径（`\\?\`）
++- Windows 稀疏文件：只复制已分配区段，避免把洞写成实心零
++- 同卷块克隆：Windows `FSCTL_DUPLICATE_EXTENTS_TO_FILE`，Linux `FICLONE`
++- 跨卷移动强制校验，避免删源后才发现目标坏了
++- 目录内多文件有界并发
++- 目标已存在不覆盖
++- 只读源文件的校验模式
++
++## 基准
++
++```bash
++cargo run --release --bin transfer-bench -- --size-mb 2048 --threads 0
++cargo run --release --bin transfer-bench -- --files 20000 --file-kb 4 --threads 0
++cargo run --release --bin transfer-bench -- --files 20 --file-kb 262144 --threads 0
++cargo run --release --bin transfer-bench -- --size-mb 1024 --dir D:\bench --keep
++```
++
++`--dir` 用来指定真实磁盘；`--keep` 保留测试文件。
++
++本机（Windows，临时/真实路径，页缓存参与）实测：
++
++| 场景 | 线程 | 结果 |
++|---|---:|---:|
++| 5000 × 4 KB，Fast | 4 | ~2900 files/s |
++| 5000 × 4 KB，Verify | 4 | ~1050 files/s |
++| 20000 × 4 KB，Fast | 4 | ~3040 files/s |
++| 20 × 256 MB，Fast | 8 | ~2297 MiB/s |
++| 1 × 1 GB，Fast | 1 | ~1030 MiB/s |
++| 1 × 2 GB，Fast | 1 | ~1888 MiB/s |
++| 1 × 1 GB，Verify | 1 | ~1135 MiB/s |
++
++注意：这些数字仍受页缓存影响；真正的冷缓存测试需要 `EmptyStandbyList`/RAMMap 或重启后运行，当前环境没有管理员权限。
++
++## 尚未验证
++
++- 网络共享（SMB）上的 `CopyFileExW` 与块克隆回退
++- ReFS 上的块克隆成功率
++- 完整 GUI 构建（当前离线依赖缓存不完整）
+\ No newline at end of file
+diff --git a/crates/transfer/src/bin/transfer_bench.rs b/crates/transfer/src/bin/transfer_bench.rs
+new file mode 100644
+index 0000000..e648c9a
+--- /dev/null
++++ b/crates/transfer/src/bin/transfer_bench.rs
+@@ -0,0 +1,199 @@
++//! 搬运引擎的最小基准工具。
++//!
++//! 用法：
++//!   transfer-bench --size-mb 1024
++//!   transfer-bench --files 10000 --file-kb 4
++//!   transfer-bench --files 100 --file-kb 1024 --mode verify
++//!   transfer-bench --files 10000 --file-kb 4 --threads 0
++//!   transfer-bench --size-mb 4096 --dir D:\bench
++//!
++//! `--threads 0` 表示按目标磁盘自动判断。`--dir` 用来指定真实磁盘，
++//! 不再只看系统临时目录的页缓存。
++
++use std::fs;
++use std::path::PathBuf;
++use std::sync::atomic::AtomicBool;
++use std::time::Instant;
++
++use skyarchive_transfer::{copy_path_parallel, resolved_parallelism, CopyMode, Options};
++
++struct Args {
++    size_mb: Option<u64>,
++    files: Option<usize>,
++    file_kb: u64,
++    mode: CopyMode,
++    buffer_mb: usize,
++    threads: usize,
++    dir: Option<PathBuf>,
++    keep: bool,
++}
++
++fn parse() -> Result<Args, String> {
++    let mut a = Args {
++        size_mb: None,
++        files: None,
++        file_kb: 64,
++        mode: CopyMode::Fast,
++        buffer_mb: 4,
++        threads: 0,
++        dir: None,
++        keep: false,
++    };
++    let mut it = std::env::args().skip(1);
++    while let Some(k) = it.next() {
++        match k.as_str() {
++            "--size-mb" => {
++                a.size_mb = Some(
++                    it.next()
++                        .ok_or("--size-mb 后面要数字")?
++                        .parse()
++                        .map_err(|_| "--size-mb 不是数字")?,
++                )
++            }
++            "--files" => {
++                a.files = Some(
++                    it.next()
++                        .ok_or("--files 后面要数字")?
++                        .parse()
++                        .map_err(|_| "--files 不是数字")?,
++                )
++            }
++            "--file-kb" => {
++                a.file_kb = it
++                    .next()
++                    .ok_or("--file-kb 后面要数字")?
++                    .parse()
++                    .map_err(|_| "--file-kb 不是数字")?
++            }
++            "--buffer-mb" => {
++                a.buffer_mb = it
++                    .next()
++                    .ok_or("--buffer-mb 后面要数字")?
++                    .parse()
++                    .map_err(|_| "--buffer-mb 不是数字")?
++            }
++            "--threads" => {
++                a.threads = it
++                    .next()
++                    .ok_or("--threads 后面要数字")?
++                    .parse()
++                    .map_err(|_| "--threads 不是数字")?
++            }
++            "--dir" => a.dir = Some(PathBuf::from(it.next().ok_or("--dir 后面要给路径")?)),
++            "--mode" => {
++                a.mode = match it.next().as_deref() {
++                    Some("verify") => CopyMode::Verify,
++                    Some("fast") | None => CopyMode::Fast,
++                    Some(other) => return Err(format!("不认识的 mode：{other}")),
++                }
++            }
++            "--keep" => a.keep = true,
++            "-h" | "--help" => {
++                return Err("用法：transfer-bench [--size-mb N | --files N --file-kb N] [--mode fast|verify] [--buffer-mb N] [--threads N] [--dir PATH] [--keep]".into())
++            }
++            other => return Err(format!("不认识的参数：{other}")),
++        }
++    }
++    if a.size_mb.is_none() && a.files.is_none() {
++        return Err("至少给 --size-mb 或 --files".into());
++    }
++    Ok(a)
++}
++
++fn main() {
++    let a = match parse() {
++        Ok(a) => a,
++        Err(e) => {
++            eprintln!("{e}");
++            std::process::exit(2);
++        }
++    };
++
++    let base = match &a.dir {
++        Some(d) => d.join(format!("skyarc-bench-{}", std::process::id())),
++        None => std::env::temp_dir().join(format!("skyarc-bench-{}", std::process::id())),
++    };
++    let src = base.join("src");
++    let dst = base.join("dst");
++    let _ = fs::remove_dir_all(&base);
++    fs::create_dir_all(&src).unwrap();
++    fs::create_dir_all(&dst).unwrap();
++
++    let mut total = 0u64;
++    let mut count = 0usize;
++    if let Some(mb) = a.size_mb {
++        let n = mb * 1024 * 1024;
++        let p = src.join("big.bin");
++        write_pattern(&p, n);
++        total += n;
++        count += 1;
++    }
++    if let Some(files) = a.files {
++        let n = a.file_kb * 1024;
++        for i in 0..files {
++            let p = src.join(format!("f-{i:06}.bin"));
++            write_pattern(&p, n);
++            total += n;
++            count += 1;
++        }
++    }
++
++    let opts = Options {
++        mode: a.mode,
++        buffer_size: a.buffer_mb * 1024 * 1024,
++        parallelism: a.threads,
++        ..Options::default()
++    };
++    let resolved = resolved_parallelism(&dst, a.threads, count, total);
++    let cancel = AtomicBool::new(false);
++    let t0 = Instant::now();
++    let r = copy_path_parallel(
++        &src,
++        &dst.join("out"),
++        opts,
++        &cancel,
++        &|_| {},
++        &|_| {},
++        &|_| {},
++    );
++    let dt = t0.elapsed().as_secs_f64();
++
++    match r {
++        Ok(()) => {
++            let mib = total as f64 / (1024.0 * 1024.0);
++            println!(
++                "mode={:?} threads={} (resolved {}) files={} bytes={} time={:.3}s speed={:.1} MiB/s files/s={:.0}",
++                a.mode,
++                a.threads,
++                resolved,
++                count,
++                total,
++                dt,
++                if dt > 0.0 { mib / dt } else { 0.0 },
++                if dt > 0.0 { count as f64 / dt } else { 0.0 }
++            );
++        }
++        Err(e) => {
++            eprintln!("失败：{e}");
++            std::process::exit(1);
++        }
++    }
++
++    if !a.keep {
++        let _ = fs::remove_dir_all(&base);
++    } else {
++        println!("保留：{}", base.display());
++    }
++}
++
++fn write_pattern(path: &PathBuf, n: u64) {
++    use std::io::Write;
++    let mut f = fs::File::create(path).unwrap();
++    let buf = vec![0x5au8; 1 << 20];
++    let mut left = n;
++    while left > 0 {
++        let take = left.min(buf.len() as u64) as usize;
++        f.write_all(&buf[..take]).unwrap();
++        left -= take as u64;
++    }
++}
+\ No newline at end of file
+diff --git a/crates/transfer/src/lib.rs b/crates/transfer/src/lib.rs
+new file mode 100644
+index 0000000..4aba160
+--- /dev/null
++++ b/crates/transfer/src/lib.rs
+@@ -0,0 +1,1375 @@
++//! 天网档案的搬运引擎。
++//!
++//! 这一层只做文件搬运，不关心界面，也不关心账本。目标只有一个：**快，并且
++//! 在用户要求时能证明搬对了**。
++//!
++//! 两条路径刻意分开：
++//!
++//! - [`CopyMode::Fast`]：默认。大文件自己分块读写（为了进度和取消），
++//!   小文件交给 `std::fs::copy`（Windows 上是系统复制，Linux 上可能走
++//!   `copy_file_range`）。不逐文件 fsync，不做全量哈希，只核对最终大小。
++//! - [`CopyMode::Verify`]：复制完再逐字节比一遍源和目标。慢，但能回答
++//!   「目标上的字节是不是和源完全一样」。
++//!
++//! 为什么不默认哈希：哈希要额外读源和目标，小文件路径会变成「复制一次 +
++//! 读三次」，多文件时纯属灾难。校验是用户的选择，不是默认税。
++
++use std::collections::VecDeque;
++use std::fs::{self, File};
++use std::io::{self, Read, Write};
++use std::path::{Path, PathBuf};
++use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::Mutex;
++
++/// 多大的文件才值得自己分块搬。小文件走系统复制，省掉用户态循环和 syscall。
++pub const PACED_ABOVE: u64 = 8 << 20;
++
++/// 默认块大小。4 MiB 在 NVMe 上足够大，又不会让单次读写占用太多内存。
++pub const DEFAULT_BUFFER: usize = 4 << 20;
++
++/// 块克隆/CoW 的最低文件大小。小文件克隆的系统调用开销不划算。
++pub const CLONE_ABOVE: u64 = 1 << 20;
++
++#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
++pub enum CopyMode {
++    /// 快速模式：只核对大小，不逐字节比较。
++    #[default]
++    Fast,
++    /// 校验模式：复制完逐字节比较源和目标。
++    Verify,
++}
++
++impl CopyMode {
++    /// 环境变量 `SKYARC_VERIFY=1` 时切到校验模式。
++    /// 这是给测试和高级用户留的开关，界面上以后可以做成设置项。
++    pub fn from_env() -> Self {
++        match std::env::var("SKYARC_VERIFY").ok().as_deref() {
++            Some("1") | Some("true") | Some("yes") => CopyMode::Verify,
++            _ => CopyMode::Fast,
++        }
++    }
++}
++
++#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
++pub enum Phase {
++    #[default]
++    Writing,
++    Verifying,
++}
++
++#[derive(Clone, Copy, Debug)]
++pub struct Options {
++    pub mode: CopyMode,
++    /// 分块大文件时每块多少字节。小文件走系统复制，不用这个值。
++    pub buffer_size: usize,
++    /// 大文件复制前是否先把目标长度设好，减少边写边扩的元数据开销。
++    pub preallocate: bool,
++    /// 是否在复制结束、校验之前强制落盘。`Verify` 模式会自动打开。
++    pub sync: bool,
++    /// 目录并行复制时的工作线程数。0 = 按目标磁盘自动判断。
++    pub parallelism: usize,
++    /// 同卷复制是否尝试块克隆 / reflink。
++    pub clone: bool,
++}
++
++impl Default for Options {
++    fn default() -> Self {
++        Self {
++            mode: CopyMode::Fast,
++            buffer_size: DEFAULT_BUFFER,
++            preallocate: true,
++            sync: false,
++            parallelism: 0,
++            clone: true,
++        }
++    }
++}
++
++impl Options {
++    pub fn fast() -> Self {
++        Self::default()
++    }
++
++    pub fn verify() -> Self {
++        Self {
++            mode: CopyMode::Verify,
++            ..Self::default()
++        }
++    }
++
++    fn normalized(self) -> Self {
++        Self {
++            buffer_size: self.buffer_size.max(64 << 10),
++            parallelism: self.parallelism.min(64),
++            ..self
++        }
++    }
++}
++
++fn interrupted() -> io::Error {
++    io::Error::new(io::ErrorKind::Interrupted, "已取消")
++}
++
++fn remove_quiet(p: &Path) {
++    let _ = fs::remove_file(p);
++}
++
++/// 复制一个文件或整个目录。
++///
++/// `src` 是符号链接时：Unix 上复制链接本身，Windows 上退回复制目标内容。
++/// 不跟随目录里面的符号链接，避免环和重复计数。
++#[allow(clippy::too_many_arguments)]
++pub fn copy_path(
++    src: &Path,
++    dst: &Path,
++    opts: Options,
++    cancel: &AtomicBool,
++    phase: &dyn Fn(Phase),
++    progress: &dyn Fn(u64),
++    verify_progress: &dyn Fn(u64),
++) -> io::Result<()> {
++    if cancel.load(Ordering::Relaxed) {
++        return Err(interrupted());
++    }
++    let opts = opts.normalized();
++    let smd = fs::symlink_metadata(src)?;
++
++    if smd.file_type().is_symlink() {
++        #[cfg(unix)]
++        {
++            let target = fs::read_link(src)?;
++            let _ = fs::remove_file(dst);
++            std::os::unix::fs::symlink(target, dst)?;
++            progress(0);
++            return Ok(());
++        }
++        #[cfg(not(unix))]
++        {
++            // Windows 上创建符号链接通常要额外权限；这里保守地复制目标内容。
++            fs::copy(src, dst)?;
++            progress(smd.len());
++            return Ok(());
++        }
++    }
++
++    if smd.is_dir() {
++        fs::create_dir_all(dst)?;
++        for entry in fs::read_dir(src)? {
++            if cancel.load(Ordering::Relaxed) {
++                return Err(interrupted());
++            }
++            let entry = entry?;
++            let child_dst = dst.join(entry.file_name());
++            copy_path(
++                &entry.path(),
++                &child_dst,
++                opts,
++                cancel,
++                phase,
++                progress,
++                verify_progress,
++            )?;
++        }
++        return Ok(());
++    }
++
++    copy_file(src, dst, smd.len(), opts, cancel, phase, progress, verify_progress)
++}
++
++fn try_clone_file(src: &Path, dst: &Path, size: u64) -> io::Result<bool> {
++    #[cfg(windows)]
++    {
++        native::clone_file(src, dst, size)
++    }
++    #[cfg(target_os = "linux")]
++    {
++        linux::clone_file(src, dst, size)
++    }
++    #[cfg(not(any(windows, target_os = "linux")))]
++    {
++        let _ = (src, dst, size);
++        Ok(false)
++    }
++}
++/// 目标盘的推荐并发度。0 表示让引擎自动判断。
++pub fn auto_parallelism(path: &Path) -> usize {
++    #[cfg(windows)]
++    {
++        native::recommended_parallelism(path)
++    }
++    #[cfg(not(windows))]
++    {
++        let _ = path;
++        4
++    }
++}
++
++/// 把「用户请求/自动判断」折算成最终线程数，同时也给基准工具显示真实值。
++pub fn resolved_parallelism(
++    dst: &Path,
++    requested: usize,
++    file_count: usize,
++    total_size: u64,
++) -> usize {
++    let wanted = if requested == 0 {
++        let auto = auto_parallelism(dst);
++        let avg_size = total_size / file_count.max(1) as u64;
++        if avg_size < (1 << 20) {
++            auto.min(4)
++        } else {
++            auto
++        }
++    } else {
++        requested
++    };
++    wanted.max(1).min(file_count.max(1))
++}
++
++#[cfg(target_os = "linux")]
++mod linux {
++    use std::io;
++    use std::os::unix::io::AsRawFd;
++    use std::path::Path;
++
++    // FICLONE = _IOW(0x94, 9, int)
++    const FICLONE: libc::c_ulong = 0x4004_9409;
++
++    pub(super) fn clone_file(src: &Path, dst: &Path, size: u64) -> io::Result<bool> {
++        let source = std::fs::File::open(src)?;
++        let dest = std::fs::OpenOptions::new()
++            .write(true)
++            .create_new(true)
++            .open(dst)?;
++        dest.set_len(size)?;
++        let r = unsafe { libc::ioctl(dest.as_raw_fd(), FICLONE, source.as_raw_fd()) };
++        drop(dest);
++        if r != 0 {
++            let _ = std::fs::remove_file(dst);
++            return Ok(false);
++        }
++        Ok(true)
++    }
++}
++#[allow(clippy::too_many_arguments)]
++fn copy_file(
++    src: &Path,
++    dst: &Path,
++    size: u64,
++    opts: Options,
++    cancel: &AtomicBool,
++    phase: &dyn Fn(Phase),
++    progress: &dyn Fn(u64),
++    verify_progress: &dyn Fn(u64),
++) -> io::Result<()> {
++    phase(Phase::Writing);
++
++    let mut cloned = false;
++    // 稀疏文件必须走专门路径：CopyFileExW 会把洞写成实心零，
++    // 实测 128 KB 分配的文件复制成 64 MB。
++    #[cfg(windows)]
++    if opts.clone && size >= CLONE_ABOVE && native::looks_sparse(src, size) {
++        match native::copy_sparse(src, dst, size, cancel, progress) {
++            Ok(true) => {
++                cloned = true;
++                let _ = fs::set_permissions(dst, fs::metadata(src)?.permissions());
++            }
++            Ok(false) => {}
++            Err(e) => {
++                remove_quiet(dst);
++                return Err(e);
++            }
++        }
++    }
++    // 同卷复制再试块克隆：成功时数据块根本不搬，快得多。
++    // 失败就静默回退，不能因为文件系统不支持 CoW 就不复制。
++    if !cloned && opts.clone && size >= CLONE_ABOVE {
++        match try_clone_file(src, dst, size) {
++            Ok(true) => {
++                cloned = true;
++                progress(size);
++                let _ = fs::set_permissions(dst, fs::metadata(src)?.permissions());
++            }
++            Ok(false) => {}
++            Err(e) => {
++                remove_quiet(dst);
++                return Err(e);
++            }
++        }
++    }
++
++    if !cloned {
++        if size < PACED_ABOVE {
++            // 小文件：系统复制通常比用户态循环快，也顺手带走权限/时间戳。
++            fs::copy(src, dst)?;
++            progress(size);
++        } else {
++            copy_large(src, dst, size, &opts, cancel, phase, progress)?;
++        }
++    }
++
++    let got = fs::metadata(dst)?.len();
++    if got != size {
++        remove_quiet(dst);
++        return Err(io::Error::other(format!(
++            "复制后大小不一致：源 {size} 字节，目标 {got} 字节"
++        )));
++    }
++
++    if opts.mode == CopyMode::Verify {
++        phase(Phase::Verifying);
++        if !verify_files_equal(src, dst, cancel, verify_progress)? {
++            remove_quiet(dst);
++            return Err(io::Error::other("复制后逐字节校验不通过，目标已删除"));
++        }
++    }
++
++    Ok(())
++}
++#[allow(clippy::too_many_arguments)]
++fn copy_large(
++    src: &Path,
++    dst: &Path,
++    size: u64,
++    opts: &Options,
++    cancel: &AtomicBool,
++    phase: &dyn Fn(Phase),
++    progress: &dyn Fn(u64),
++) -> io::Result<()> {
++    phase(Phase::Writing);
++
++    // Windows 上先交给系统复制引擎。它通常比用户态 read/write 循环快，
++    // 并且会保留更多文件元数据；失败且不是致命错误时再回退到手写循环。
++    #[cfg(windows)]
++    {
++        match native::copy_file_ex(src, dst, size, cancel, progress) {
++            Ok(true) => {
++                if opts.sync || opts.mode == CopyMode::Verify {
++                    native::sync_file(dst)?;
++                }
++                let _ = fs::set_permissions(dst, fs::metadata(src)?.permissions());
++                return Ok(());
++            }
++            Ok(false) => {}
++            Err(e) => {
++                remove_quiet(dst);
++                return Err(e);
++            }
++        }
++    }
++
++    manual_copy_large(src, dst, size, opts, cancel, progress)
++}
++
++fn manual_copy_large(
++    src: &Path,
++    dst: &Path,
++    size: u64,
++    opts: &Options,
++    cancel: &AtomicBool,
++    progress: &dyn Fn(u64),
++) -> io::Result<()> {
++    let mut r = File::open(src)?;
++    let mut w = File::create(dst)?;
++
++    // 先把长度设好。它不会立刻写满数据，但能减少边写边扩的元数据开销。
++    // 失败不致命，继续复制即可。
++    if opts.preallocate {
++        let _ = w.set_len(size);
++    }
++
++    let mut buf = vec![0u8; opts.buffer_size];
++    let mut moved = 0u64;
++    loop {
++        if cancel.load(Ordering::Relaxed) {
++            drop(w);
++            remove_quiet(dst);
++            return Err(interrupted());
++        }
++        let n = match r.read(&mut buf) {
++            Ok(0) => break,
++            Ok(n) => n,
++            Err(e) => {
++                drop(w);
++                remove_quiet(dst);
++                return Err(e);
++            }
++        };
++        if let Err(e) = w.write_all(&buf[..n]) {
++            drop(w);
++            remove_quiet(dst);
++            return Err(e);
++        }
++        moved += n as u64;
++        progress(n as u64);
++    }
++
++    if moved != size {
++        drop(w);
++        remove_quiet(dst);
++        return Err(io::Error::other(format!(
++            "复制过程中源文件大小变了：期望 {size}，实际读到 {moved}"
++        )));
++    }
++
++    if let Err(e) = w.flush() {
++        drop(w);
++        remove_quiet(dst);
++        return Err(e);
++    }
++    // 校验模式必须先把数据推到盘上再读回来比；快速模式默认不逐文件 fsync。
++    if opts.sync || opts.mode == CopyMode::Verify {
++        if let Err(e) = w.sync_all() {
++            drop(w);
++            remove_quiet(dst);
++            return Err(e);
++        }
++    }
++    drop(w);
++
++    let _ = fs::set_permissions(dst, fs::metadata(src)?.permissions());
++    Ok(())
++}
++
++#[cfg(windows)]
++mod native {
++    use super::{interrupted, AtomicBool, Ordering};
++    use std::cell::Cell;
++    use std::ffi::c_void;
++    use std::io;
++    use std::os::windows::ffi::OsStrExt;
++    use std::os::windows::io::AsRawHandle;
++    use std::path::{Path, PathBuf};
++
++    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
++    use windows_sys::Win32::Storage::FileSystem::{
++        CopyFileExW, CreateFileW, GetCompressedFileSizeW, GetDriveTypeW, GetVolumeNameForVolumeMountPointW,
++        GetVolumePathNameW, COPY_FILE_FAIL_IF_EXISTS, FILE_SHARE_DELETE, FILE_SHARE_READ,
++        FILE_SHARE_WRITE, OPEN_EXISTING, PROGRESS_CANCEL, PROGRESS_CONTINUE,
++    };
++    use windows_sys::Win32::System::IO::DeviceIoControl;
++    use windows_sys::Win32::System::Ioctl::{
++        StorageDeviceSeekPenaltyProperty, DEVICE_SEEK_PENALTY_DESCRIPTOR,
++        DUPLICATE_EXTENTS_DATA, FILE_ALLOCATED_RANGE_BUFFER, FSCTL_DUPLICATE_EXTENTS_TO_FILE, FSCTL_QUERY_ALLOCATED_RANGES, FSCTL_SET_SPARSE, IOCTL_STORAGE_QUERY_PROPERTY,
++        PropertyStandardQuery, STORAGE_PROPERTY_QUERY,
++    };
++
++    struct Ctx<'a> {
++        cancel: &'a AtomicBool,
++        progress: &'a dyn Fn(u64),
++        last: Cell<u64>,
++    }
++
++    unsafe extern "system" fn progress_cb(
++        _total: i64,
++        transferred: i64,
++        _stream_size: i64,
++        _stream_transferred: i64,
++        _stream_no: u32,
++        _reason: u32,
++        _src: HANDLE,
++        _dst: HANDLE,
++        data: *const c_void,
++    ) -> u32 {
++        // 回调跨 FFI 边界，任何 panic 都不能向外跑。
++        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++            let ctx = &*(data as *const Ctx<'_>);
++            if ctx.cancel.load(Ordering::Relaxed) {
++                return PROGRESS_CANCEL;
++            }
++            let done = transferred.max(0) as u64;
++            if done > ctx.last.get() {
++                let delta = done - ctx.last.get();
++                ctx.last.set(done);
++                (ctx.progress)(delta);
++            }
++            PROGRESS_CONTINUE
++        }));
++        r.unwrap_or(PROGRESS_CANCEL)
++    }
++
++    /// Windows 原生长路径：绝对路径统一加 `\\?\`，否则超过 MAX_PATH 的
++    /// 路径会在 CopyFileExW 这一层失败，而 std::fs 那边可能已经能处理。
++    fn wide_path(path: &Path) -> Vec<u16> {
++        let mut w: Vec<u16> = path.as_os_str().encode_wide().collect();
++        if path.is_absolute()
++            && !w.starts_with(&[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16])
++        {
++            let mut out = vec![b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
++            if w.starts_with(&[b'\\' as u16, b'\\' as u16]) {
++                // UNC：\\server\share -> \\?\UNC\server\share
++                out.extend([b'U' as u16, b'N' as u16, b'C' as u16, b'\\' as u16]);
++                out.extend_from_slice(&w[2..]);
++            } else {
++                out.extend_from_slice(&w);
++            }
++            w = out;
++        }
++        w.push(0);
++        w
++    }
++
++    /// 返回 Ok(true) 表示系统复制成功；Ok(false) 表示当前文件系统不支持，
++    /// 调用方应回退到手写循环。真正的错误（权限、目标已存在等）直接返回 Err。
++    pub(super) fn copy_file_ex(
++        src: &Path,
++        dst: &Path,
++        size: u64,
++        cancel: &AtomicBool,
++        progress: &dyn Fn(u64),
++    ) -> io::Result<bool> {
++        let sw = wide_path(src);
++        let dw = wide_path(dst);
++        let ctx = Ctx {
++            cancel,
++            progress,
++            last: Cell::new(0),
++        };
++        let ok = unsafe {
++            CopyFileExW(
++                sw.as_ptr(),
++                dw.as_ptr(),
++                Some(progress_cb),
++                &ctx as *const Ctx<'_> as *const c_void,
++                std::ptr::null_mut(),
++                COPY_FILE_FAIL_IF_EXISTS,
++            )
++        };
++        if ok != 0 {
++            let done = ctx.last.get();
++            if done < size {
++                (progress)(size - done);
++            }
++            return Ok(true);
++        }
++        if cancel.load(Ordering::Relaxed) {
++            return Err(interrupted());
++        }
++        let e = io::Error::last_os_error();
++        match e.raw_os_error() {
++            // ERROR_INVALID_FUNCTION / ERROR_NOT_SUPPORTED / ERROR_CALL_NOT_IMPLEMENTED
++            Some(1) | Some(50) | Some(120) => Ok(false),
++            _ => Err(e),
++        }
++    }
++
++    #[allow(clippy::permissions_set_readonly_false)]
++    pub(super) fn sync_file(path: &Path) -> io::Result<()> {
++        // CopyFileExW 会把源文件的只读属性一起带过来。只读目标不能用
++        // write 句柄打开；临时摘掉只读、flush、再恢复，避免校验模式
++        // 在只读源文件上直接失败。
++        match std::fs::OpenOptions::new().write(true).open(path) {
++            Ok(f) => f.sync_all(),
++            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
++                let original = std::fs::metadata(path)?.permissions();
++                let mut writable = original.clone();
++                writable.set_readonly(false);
++                std::fs::set_permissions(path, writable)?;
++                let r = std::fs::OpenOptions::new()
++                    .write(true)
++                    .open(path)
++                    .and_then(|f| f.sync_all());
++                let _ = std::fs::set_permissions(path, original);
++                r
++            }
++            Err(e) => Err(e),
++        }
++    }
++
++    pub(super) fn looks_sparse(path: &Path, size: u64) -> bool {
++        allocated_size(path)
++            .map(|allocated| allocated.saturating_add(64 << 10) < size)
++            .unwrap_or(false)
++    }
++
++    /// 只复制已分配的区段，让目标继续保持稀疏。
++    ///
++    /// CopyFileExW 会把稀疏文件复制成实心文件（实测 128 KB 分配变成 64 MB），
++    /// 所以稀疏源必须自己走这条路。
++    pub(super) fn copy_sparse(
++        src: &Path,
++        dst: &Path,
++        size: u64,
++        cancel: &AtomicBool,
++        progress: &dyn Fn(u64),
++    ) -> io::Result<bool> {
++        use std::io::{Read, Seek, SeekFrom, Write};
++
++        let mut source = std::fs::File::open(src)?;
++        let mut dest = std::fs::OpenOptions::new()
++            .write(true)
++            .create_new(true)
++            .open(dst)?;
++
++        let mut returned = 0u32;
++        let sparse_ok = unsafe {
++            DeviceIoControl(
++                dest.as_raw_handle() as HANDLE,
++                FSCTL_SET_SPARSE,
++                std::ptr::null(),
++                0,
++                std::ptr::null_mut(),
++                0,
++                &mut returned,
++                std::ptr::null_mut(),
++            )
++        };
++        if sparse_ok == 0 {
++            drop(dest);
++            let _ = std::fs::remove_file(dst);
++            return Ok(false);
++        }
++        dest.set_len(size)?;
++
++        let mut ranges = vec![FILE_ALLOCATED_RANGE_BUFFER::default(); 1024];
++        let mut start = 0i64;
++        let mut buf = vec![0u8; 4 << 20];
++        let mut reported = 0u64;
++        loop {
++            if start >= size as i64 {
++                break;
++            }
++            let query = FILE_ALLOCATED_RANGE_BUFFER {
++                FileOffset: start,
++                Length: size as i64 - start,
++            };
++            let mut got = 0u32;
++            let ok = unsafe {
++                DeviceIoControl(
++                    source.as_raw_handle() as HANDLE,
++                    FSCTL_QUERY_ALLOCATED_RANGES,
++                    &query as *const _ as *const c_void,
++                    std::mem::size_of::<FILE_ALLOCATED_RANGE_BUFFER>() as u32,
++                    ranges.as_mut_ptr() as *mut c_void,
++                    (ranges.len() * std::mem::size_of::<FILE_ALLOCATED_RANGE_BUFFER>()) as u32,
++                    &mut got,
++                    std::ptr::null_mut(),
++                )
++            };
++            let err = io::Error::last_os_error();
++            if ok == 0 && err.raw_os_error() != Some(234) {
++                // ERROR_MORE_DATA = 234；其余错误就回退到普通复制。
++                drop(dest);
++                let _ = std::fs::remove_file(dst);
++                return Ok(false);
++            }
++            let n = (got as usize) / std::mem::size_of::<FILE_ALLOCATED_RANGE_BUFFER>();
++            if n == 0 {
++                break;
++            }
++            for range in ranges.iter().take(n) {
++                let off = range.FileOffset.max(0) as u64;
++                let len = range.Length.max(0) as u64;
++                source.seek(SeekFrom::Start(off))?;
++                dest.seek(SeekFrom::Start(off))?;
++                let mut left = len;
++                while left > 0 {
++                    if cancel.load(Ordering::Relaxed) {
++                        drop(dest);
++                        let _ = std::fs::remove_file(dst);
++                        return Err(super::interrupted());
++                    }
++                    let take = left.min(buf.len() as u64) as usize;
++                    let read = source.read(&mut buf[..take])?;
++                    if read == 0 {
++                        drop(dest);
++                        let _ = std::fs::remove_file(dst);
++                        return Ok(false);
++                    }
++                    dest.write_all(&buf[..read])?;
++                    left -= read as u64;
++                    reported += read as u64;
++                    progress(read as u64);
++                }
++            }
++            let last = ranges[n - 1];
++            let next = last.FileOffset + last.Length;
++            if next <= start {
++                break;
++            }
++            start = next;
++            if ok != 0 {
++                break;
++            }
++        }
++        drop(dest);
++        if reported < size {
++            // 空洞也算进度，否则进度条永远到不了 100%。
++            progress(size - reported);
++        }
++        Ok(true)
++    }
++
++    #[cfg(test)]
++    pub(super) fn set_sparse(path: &Path) -> io::Result<()> {
++        let f = std::fs::OpenOptions::new().write(true).open(path)?;
++        let mut returned = 0u32;
++        let ok = unsafe {
++            DeviceIoControl(
++                f.as_raw_handle() as HANDLE,
++                FSCTL_SET_SPARSE,
++                std::ptr::null(),
++                0,
++                std::ptr::null_mut(),
++                0,
++                &mut returned,
++                std::ptr::null_mut(),
++            )
++        };
++        if ok == 0 {
++            Err(io::Error::last_os_error())
++        } else {
++            Ok(())
++        }
++    }
++
++    pub(super) fn allocated_size(path: &Path) -> io::Result<u64> {
++        let w = wide_path(path);
++        let mut high = 0u32;
++        let low = unsafe { GetCompressedFileSizeW(w.as_ptr(), &mut high) };
++        if low == 0xFFFF_FFFF {
++            let e = io::Error::last_os_error();
++            if e.raw_os_error().unwrap_or(0) != 0 {
++                return Err(e);
++            }
++        }
++        Ok(((high as u64) << 32) | low as u64)
++    }
++
++    /// 同卷块克隆。成功时目标数据块直接指向源，不搬字节。
++    /// 失败返回 Ok(false)，调用方回退到系统复制。
++    pub(super) fn clone_file(src: &Path, dst: &Path, size: u64) -> io::Result<bool> {
++        let source = std::fs::File::open(src)?;
++        let dest = std::fs::OpenOptions::new()
++            .write(true)
++            .create_new(true)
++            .open(dst)?;
++        dest.set_len(size)?;
++        let data = DUPLICATE_EXTENTS_DATA {
++            FileHandle: source.as_raw_handle() as HANDLE,
++            SourceFileOffset: 0,
++            TargetFileOffset: 0,
++            ByteCount: size as i64,
++        };
++        let mut returned = 0u32;
++        let ok = unsafe {
++            DeviceIoControl(
++                dest.as_raw_handle() as HANDLE,
++                FSCTL_DUPLICATE_EXTENTS_TO_FILE,
++                &data as *const _ as *const c_void,
++                std::mem::size_of::<DUPLICATE_EXTENTS_DATA>() as u32,
++                std::ptr::null_mut(),
++                0,
++                &mut returned,
++                std::ptr::null_mut(),
++            )
++        };
++        drop(dest);
++        if ok == 0 {
++            let _ = std::fs::remove_file(dst);
++            return Ok(false);
++        }
++        Ok(true)
++    }
++
++    fn nearest_existing(path: &Path) -> PathBuf {
++        let mut p = path.to_path_buf();
++        loop {
++            if p.exists() {
++                return p;
++            }
++            if !p.pop() {
++                return PathBuf::from(".");
++            }
++        }
++    }
++
++    fn volume_root(path: &Path) -> Option<Vec<u16>> {
++        let existing = nearest_existing(path);
++        let w: Vec<u16> = existing
++            .as_os_str()
++            .encode_wide()
++            .chain(std::iter::once(0))
++            .collect();
++        let mut buf = vec![0u16; 1024];
++        let ok = unsafe { GetVolumePathNameW(w.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
++        if ok == 0 {
++            None
++        } else {
++            Some(buf)
++        }
++    }
++
++    fn seek_penalty(path: &Path) -> Option<bool> {
++        let root = volume_root(path)?;
++        let mut vol = vec![0u16; 1024];
++        let ok = unsafe {
++            GetVolumeNameForVolumeMountPointW(root.as_ptr(), vol.as_mut_ptr(), vol.len() as u32)
++        };
++        if ok == 0 {
++            return None;
++        }
++        let len = vol.iter().position(|&c| c == 0).unwrap_or(vol.len());
++        vol.truncate(len);
++        while vol.last() == Some(&(b'\\' as u16)) {
++            vol.pop();
++        }
++        vol.push(0);
++
++        let h = unsafe {
++            CreateFileW(
++                vol.as_ptr(),
++                0,
++                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                std::ptr::null(),
++                OPEN_EXISTING,
++                0,
++                std::ptr::null_mut(),
++            )
++        };
++        if h == INVALID_HANDLE_VALUE {
++            return None;
++        }
++        let query = STORAGE_PROPERTY_QUERY {
++            PropertyId: StorageDeviceSeekPenaltyProperty,
++            QueryType: PropertyStandardQuery,
++            AdditionalParameters: [0],
++        };
++        let mut desc = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
++        let mut returned = 0u32;
++        let ok = unsafe {
++            DeviceIoControl(
++                h,
++                IOCTL_STORAGE_QUERY_PROPERTY,
++                &query as *const _ as *const c_void,
++                std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
++                &mut desc as *mut _ as *mut c_void,
++                std::mem::size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32,
++                &mut returned,
++                std::ptr::null_mut(),
++            )
++        };
++        unsafe { CloseHandle(h) };
++        if ok == 0 {
++            None
++        } else {
++            Some(desc.IncursSeekPenalty)
++        }
++    }
++
++    /// 目标盘并发度：机械盘少开线程，SSD/NVMe 多开。
++    pub(super) fn recommended_parallelism(path: &Path) -> usize {
++        if let Some(root) = volume_root(path) {
++            let dt = unsafe { GetDriveTypeW(root.as_ptr()) };
++            match dt {
++                2 | 4 | 5 => return 2, // removable / remote / cdrom
++                6 => return 8,         // ramdisk
++                _ => {}
++            }
++        }
++        match seek_penalty(path) {
++            Some(true) => 2,
++            Some(false) => 8,
++            None => 4,
++        }
++    }
++}
++/// 逐字节比较两个文件。完全相等返回 true；长度不同直接 false。
++pub fn verify_files_equal(
++    a: &Path,
++    b: &Path,
++    cancel: &AtomicBool,
++    progress: &dyn Fn(u64),
++) -> io::Result<bool> {
++    let ma = fs::metadata(a)?;
++    let mb = fs::metadata(b)?;
++    if ma.len() != mb.len() {
++        return Ok(false);
++    }
++    let mut ra = File::open(a)?;
++    let mut rb = File::open(b)?;
++    let mut ba = vec![0u8; DEFAULT_BUFFER];
++    let mut bb = vec![0u8; DEFAULT_BUFFER];
++    loop {
++        if cancel.load(Ordering::Relaxed) {
++            return Err(interrupted());
++        }
++        let na = ra.read(&mut ba)?;
++        let nb = rb.read(&mut bb)?;
++        if na != nb {
++            return Ok(false);
++        }
++        if na == 0 {
++            return Ok(true);
++        }
++        if ba[..na] != bb[..nb] {
++            return Ok(false);
++        }
++        progress(na as u64);
++    }
++}
++
++#[derive(Default)]
++struct Plan {
++    dirs: Vec<PathBuf>,
++    files: Vec<FileJob>,
++    links: Vec<(PathBuf, PathBuf)>,
++}
++
++struct FileJob {
++    src: PathBuf,
++    dst: PathBuf,
++    size: u64,
++}
++
++/// 扫描一棵树，得到「要建哪些目录、要复制哪些文件、要处理哪些链接」。
++/// 只为并行复制准备；单文件复制不需要这一步。
++fn build_plan(src: &Path, dst: &Path, plan: &mut Plan, cancel: &AtomicBool) -> io::Result<()> {
++    if cancel.load(Ordering::Relaxed) {
++        return Err(interrupted());
++    }
++    let smd = fs::symlink_metadata(src)?;
++    if smd.file_type().is_symlink() {
++        plan.links.push((src.to_path_buf(), dst.to_path_buf()));
++        return Ok(());
++    }
++    if smd.is_dir() {
++        plan.dirs.push(dst.to_path_buf());
++        for entry in fs::read_dir(src)? {
++            let entry = entry?;
++            build_plan(&entry.path(), &dst.join(entry.file_name()), plan, cancel)?;
++        }
++    } else {
++        plan.files.push(FileJob {
++            src: src.to_path_buf(),
++            dst: dst.to_path_buf(),
++            size: smd.len(),
++        });
++    }
++    Ok(())
++}
++
++/// 目录并行复制。
++///
++/// 多文件场景的瓶颈是每个文件的元数据/系统调用，而不是单块缓冲区大小。
++/// 所以先扫一遍建计划，再让多个 worker 各搬一个文件。注意：
++///
++/// - 单个大文件仍然只用一个 worker，不会切片并行。
++/// - 机械硬盘上线程太多会互相抢磁头；默认 4，可按设备调整。
++/// - 某个文件失败不会终止整批；最后汇总错误。
++pub fn copy_path_parallel(
++    src: &Path,
++    dst: &Path,
++    opts: Options,
++    cancel: &AtomicBool,
++    phase: &(dyn Fn(Phase) + Sync),
++    progress: &(dyn Fn(u64) + Sync),
++    verify_progress: &(dyn Fn(u64) + Sync),
++) -> io::Result<()> {
++    let opts = opts.normalized();
++    let mut plan = Plan::default();
++    build_plan(src, dst, &mut plan, cancel)?;
++
++    let Plan { dirs, files, links } = plan;
++    for d in &dirs {
++        fs::create_dir_all(d)?;
++    }
++
++    let total_size: u64 = files.iter().map(|f| f.size).sum();
++    let threads = resolved_parallelism(dst, opts.parallelism, files.len(), total_size);
++    let queue = Mutex::new(files.into_iter().collect::<VecDeque<FileJob>>());
++    let errors: Mutex<Vec<String>> = Mutex::new(Vec::new());
++
++    std::thread::scope(|scope| {
++        for _ in 0..threads {
++            let _ = scope.spawn(|| loop {
++                if cancel.load(Ordering::Relaxed) {
++                    break;
++                }
++                let job = {
++                    let Ok(mut q) = queue.lock() else { break };
++                    q.pop_front()
++                };
++                let Some(job) = job else { break };
++                let ph = |p| phase(p);
++                let cb = |n| progress(n);
++                let vcb = |n| verify_progress(n);
++                if let Err(e) = copy_file(
++                    &job.src,
++                    &job.dst,
++                    job.size,
++                    opts,
++                    cancel,
++                    &ph,
++                    &cb,
++                    &vcb,
++                ) {
++                    if e.kind() == io::ErrorKind::Interrupted {
++                        cancel.store(true, Ordering::Relaxed);
++                        break;
++                    }
++                    if let Ok(mut errs) = errors.lock() {
++                        errs.push(format!("{}：{e}", job.src.display()));
++                    }
++                }
++            });
++        }
++    });
++
++    if cancel.load(Ordering::Relaxed) {
++        return Err(interrupted());
++    }
++    // 链接很少，串行处理即可。
++    for (s, d) in links {
++        let ph = |p| phase(p);
++        let cb = |n| progress(n);
++        let vcb = |n| verify_progress(n);
++        copy_path(&s, &d, opts, cancel, &ph, &cb, &vcb)?;
++    }
++
++    if let Ok(errs) = errors.into_inner() {
++        if !errs.is_empty() {
++            return Err(io::Error::other(format!(
++                "{} 个文件失败，首个：{}",
++                errs.len(),
++                errs[0]
++            )));
++        }
++    }
++    Ok(())
++}
++/// 移动一个文件或目录。同卷是改名；跨卷退回复制到 `.part` + 改名 + 删源。
++#[allow(clippy::too_many_arguments)]
++pub fn move_path(
++    src: &Path,
++    dst: &Path,
++    opts: Options,
++    cancel: &AtomicBool,
++    phase: &dyn Fn(Phase),
++    progress: &dyn Fn(u64),
++    verify_progress: &dyn Fn(u64),
++) -> io::Result<()> {
++    if cancel.load(Ordering::Relaxed) {
++        return Err(interrupted());
++    }
++    match fs::rename(src, dst) {
++        Ok(()) => {
++            if let Ok(md) = fs::metadata(dst) {
++                if md.is_file() {
++                    progress(md.len());
++                }
++            }
++            Ok(())
++        }
++        Err(e) if is_cross_device(&e) => {
++            // 先写到目标卷上的 .part，复制成功后再原子改名，最后才删源。
++            // 这样第 80% 断电时，源仍然完好。
++            //
++            // 跨卷移动是破坏性操作：这里强制走校验模式。用户看到的「快速」
++            // 可以接受复制不逐字节比，但不能接受「源已经删了，目标却坏了」。
++            let opts = if opts.mode == CopyMode::Fast {
++                Options {
++                    mode: CopyMode::Verify,
++                    ..opts
++                }
++            } else {
++                opts
++            };
++            let tmp = part_path(dst);
++            let _ = fs::remove_file(&tmp);
++            copy_path(src, &tmp, opts, cancel, phase, progress, verify_progress)?;
++            if let Err(e) = fs::rename(&tmp, dst) {
++                let _ = remove_path(&tmp);
++                return Err(e);
++            }
++            remove_path(src)
++        }
++        Err(e) => Err(e),
++    }
++}
++
++fn is_cross_device(e: &io::Error) -> bool {
++    #[cfg(unix)]
++    {
++        // EXDEV
++        e.raw_os_error() == Some(18)
++    }
++    #[cfg(windows)]
++    {
++        // ERROR_NOT_SAME_DEVICE
++        e.raw_os_error() == Some(17)
++    }
++    #[cfg(not(any(unix, windows)))]
++    {
++        let _ = e;
++        false
++    }
++}
++
++fn part_path(dst: &Path) -> PathBuf {
++    let mut s = dst.as_os_str().to_os_string();
++    s.push(format!(".part-{}", std::process::id()));
++    PathBuf::from(s)
++}
++
++/// 删除文件或整个目录。
++pub fn remove_path(p: &Path) -> io::Result<()> {
++    let md = fs::symlink_metadata(p)?;
++    if md.is_dir() {
++        fs::remove_dir_all(p)
++    } else {
++        fs::remove_file(p)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::atomic::AtomicU64;
++
++    fn scratch(name: &str) -> PathBuf {
++        let d = std::env::temp_dir().join(format!(
++            "skyarc-transfer-{name}-{}",
++            std::process::id()
++        ));
++        let _ = fs::remove_dir_all(&d);
++        fs::create_dir_all(&d).unwrap();
++        d
++    }
++
++    fn copy(src: &Path, dst: &Path, opts: Options) -> (u64, bool) {
++        let cancel = AtomicBool::new(false);
++        let seen = AtomicU64::new(0);
++        let seen2 = &seen;
++        let r = copy_path(
++            src,
++            dst,
++            opts,
++            &cancel,
++            &|_| {},
++            &|n| {
++                seen2.fetch_add(n, Ordering::Relaxed);
++            },
++            &|_| {},
++        );
++        (seen.load(Ordering::Relaxed), r.is_ok())
++    }
++
++    #[test]
++    fn large_file_fast_mode_is_byte_identical() {
++        let d = scratch("large");
++        let src = d.join("big.bin");
++        let dst = d.join("big-copy.bin");
++        let n = (PACED_ABOVE + (1 << 20)) as usize;
++        let data: Vec<u8> = (0..n).map(|i| ((i * 31 + 7) % 251) as u8).collect();
++        fs::write(&src, &data).unwrap();
++
++        let (seen, ok) = copy(&src, &dst, Options::fast());
++        assert!(ok);
++        assert_eq!(seen, n as u64);
++        assert_eq!(fs::read(&dst).unwrap(), data);
++        let _ = fs::remove_dir_all(&d);
++    }
++
++    #[test]
++    fn verify_mode_works_for_small_and_large() {
++        let d = scratch("verify");
++        for (name, n) in [("small.txt", 123usize), ("big.bin", (PACED_ABOVE + 1024) as usize)] {
++            let src = d.join(name);
++            let dst = d.join(format!("{name}.copy"));
++            fs::write(&src, vec![7u8; n]).unwrap();
++            let (seen, ok) = copy(&src, &dst, Options::verify());
++            assert!(ok, "{name} 复制/校验失败");
++            assert_eq!(seen, n as u64);
++            assert!(verify_files_equal(&src, &dst, &AtomicBool::new(false), &|_| {}).unwrap());
++        }
++        let _ = fs::remove_dir_all(&d);
++    }
++
++    #[test]
++    fn directory_copy_is_recursive() {
++        let d = scratch("dir");
++        let src = d.join("src");
++        let dst = d.join("dst");
++        fs::create_dir_all(src.join("nested")).unwrap();
++        fs::write(src.join("a.txt"), b"A").unwrap();
++        fs::write(src.join("nested/b.txt"), b"B").unwrap();
++
++        let (_, ok) = copy(&src, &dst, Options::fast());
++        assert!(ok);
++        assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"A");
++        assert_eq!(fs::read(dst.join("nested/b.txt")).unwrap(), b"B");
++        let _ = fs::remove_dir_all(&d);
++    }
++
++    #[test]
++    fn cancel_leaves_nothing_behind() {
++        let d = scratch("cancel");
++        let src = d.join("big.bin");
++        let dst = d.join("big-copy.bin");
++        fs::write(&src, vec![3u8; (PACED_ABOVE + 1024) as usize]).unwrap();
++
++        let cancel = AtomicBool::new(true);
++        let r = copy_path(
++            &src,
++            &dst,
++            Options::fast(),
++            &cancel,
++            &|_| {},
++            &|_| {},
++            &|_| {},
++        );
++        assert!(r.is_err());
++        assert!(!dst.exists());
++        let _ = fs::remove_dir_all(&d);
++    }
++
++    #[test]
++    fn move_same_volume_removes_source() {
++        let d = scratch("move");
++        let a = d.join("a.txt");
++        let b = d.join("b.txt");
++        fs::write(&a, b"X").unwrap();
++        let cancel = AtomicBool::new(false);
++        move_path(
++            &a,
++            &b,
++            Options::fast(),
++            &cancel,
++            &|_| {},
++            &|_| {},
++            &|_| {},
++        )
++        .unwrap();
++        assert!(!a.exists());
++        assert_eq!(fs::read(&b).unwrap(), b"X");
++        let _ = fs::remove_dir_all(&d);
++    }
++
++    #[test]
++    fn verify_detects_difference() {
++        let d = scratch("diff");
++        let a = d.join("a");
++        let b = d.join("b");
++        fs::write(&a, b"abc").unwrap();
++        fs::write(&b, b"abd").unwrap();
++        assert!(!verify_files_equal(&a, &b, &AtomicBool::new(false), &|_| {}).unwrap());
++        let _ = fs::remove_dir_all(&d);
++    }
++    #[test]
++    fn parallel_directory_copy_copies_all_files() {
++        let d = scratch("parallel");
++        let src = d.join("src");
++        let dst = d.join("dst");
++        fs::create_dir_all(&src).unwrap();
++        for i in 0..100u32 {
++            fs::write(src.join(format!("f-{i:03}.bin")), vec![(i % 251) as u8; 64 * 1024]).unwrap();
++        }
++        let cancel = AtomicBool::new(false);
++        let opts = Options {
++            parallelism: 4,
++            ..Options::fast()
++        };
++        copy_path_parallel(
++            &src,
++            &dst,
++            opts,
++            &cancel,
++            &|_| {},
++            &|_| {},
++            &|_| {},
++        )
++        .unwrap();
++        for i in 0..100u32 {
++            let got = fs::read(dst.join(format!("f-{i:03}.bin"))).unwrap();
++            assert_eq!(got, vec![(i % 251) as u8; 64 * 1024]);
++        }
++        let _ = fs::remove_dir_all(&d);
++    }
++    #[test]
++    fn verify_mode_handles_readonly_source() {
++        let d = scratch("readonly");
++        let src = d.join("ro.bin");
++        let dst = d.join("ro-copy.bin");
++        fs::write(&src, vec![9u8; (PACED_ABOVE + 1024) as usize]).unwrap();
++        let mut p = fs::metadata(&src).unwrap().permissions();
++        p.set_readonly(true);
++        fs::set_permissions(&src, p).unwrap();
++
++        let cancel = AtomicBool::new(false);
++        let r = copy_path(
++            &src,
++            &dst,
++            Options::verify(),
++            &cancel,
++            &|_| {},
++            &|_| {},
++            &|_| {},
++        );
++        let _ = fs::remove_dir_all(&d);
++        assert!(r.is_ok(), "{r:?}");
++    }
++    #[test]
++    fn auto_parallelism_is_sane() {
++        let n = auto_parallelism(&std::env::temp_dir());
++        assert!((1..=16).contains(&n), "auto_parallelism={n}");
++    }
++    #[test]
++    #[cfg(windows)]
++    fn long_path_copy_works() {
++        let d = scratch("longpath");
++        let mut src_dir = d.join("src");
++        let mut dst_dir = d.join("dst");
++        for i in 0..6 {
++            let seg = format!("long-component-{i}-0123456789abcdef0123456789abcdef");
++            src_dir = src_dir.join(&seg);
++            dst_dir = dst_dir.join(&seg);
++        }
++        assert!(src_dir.to_string_lossy().len() > 300, "测试路径不够长");
++        fs::create_dir_all(&src_dir).unwrap();
++        fs::create_dir_all(&dst_dir).unwrap();
++        let src = src_dir.join("payload.bin");
++        let dst = dst_dir.join("payload.bin");
++        fs::write(&src, vec![5u8; 2 << 20]).unwrap();
++        let cancel = AtomicBool::new(false);
++        copy_path(
++            &src,
++            &dst,
++            Options::fast(),
++            &cancel,
++            &|_| {},
++            &|_| {},
++            &|_| {},
++        )
++        .unwrap();
++        assert_eq!(fs::read(&dst).unwrap().len(), 2 << 20);
++        let _ = fs::remove_dir_all(&d);
++    }
++    #[test]
++    #[cfg(windows)]
++    fn sparse_file_copy_keeps_data_and_reports_sizes() {
++        use std::io::{Seek, SeekFrom, Write};
++        let d = scratch("sparse");
++        let src = d.join("sparse.bin");
++        let dst = d.join("copy.bin");
++        fs::write(&src, b"").unwrap();
++        native::set_sparse(&src).unwrap();
++        {
++            let mut f = std::fs::OpenOptions::new().write(true).open(&src).unwrap();
++            f.write_all(&[1u8]).unwrap();
++            f.seek(SeekFrom::Start(64 << 20)).unwrap();
++            f.write_all(&[2u8]).unwrap();
++            f.sync_all().unwrap();
++        }
++        let logical = (64 << 20) + 1;
++        let src_alloc = native::allocated_size(&src).unwrap();
++        let cancel = AtomicBool::new(false);
++        copy_path(&src, &dst, Options::fast(), &cancel, &|_| {}, &|_| {}, &|_| {}).unwrap();
++        let dst_alloc = native::allocated_size(&dst).unwrap();
++        eprintln!("logical={logical} src_alloc={src_alloc} dst_alloc={dst_alloc}");
++        let got = fs::read(&dst).unwrap();
++        assert_eq!(got.len() as u64, logical);
++        assert_eq!(got[0], 1);
++        assert_eq!(got[64 << 20], 2);
++        let _ = fs::remove_dir_all(&d);
++    }
++}
+\ No newline at end of file

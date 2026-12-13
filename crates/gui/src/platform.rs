@@ -10,40 +10,89 @@
 
 use std::path::Path;
 
-/// 复制一个文件，或整个目录（递归，保留结构）。
+/// 复制引擎在独立的 `skyarchive-transfer` crate 里。
 ///
-/// `cp -a` 的等价物。符号链接按内容复制，不复制链接本身——
-/// 用户拖一个软链过去，期望的是拿到那份内容。
-pub fn copy_path(src: &Path, dst: &Path) -> std::io::Result<()> {
-    copy_path_paced(src, dst, &|_| {}, &|_| {}, &|_| {}, &DONT_CANCEL)
-}
+/// 这里保留一层薄包装，原因是界面层已经在很多地方用 `platform::Phase` /
+/// `platform::copy_path_paced`；把引擎抽出去之后，只需要换实现，不动调用点。
+pub use skyarchive_transfer::{auto_parallelism, CopyMode, Phase};
+#[cfg(test)]
+pub use skyarchive_transfer::PACED_ABOVE;
 
-/// 永不为真的取消标志，给不需要取消的调用点用。
 static DONT_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// 多大的文件才值得自己分块搬。
-///
-/// 小文件走 `std::fs::copy`：它在 Linux 上会落到 `copy_file_range`（内核态复制，
-/// 常常连同是 reflink），几十 KB 的东西用它最快，还顺手带走了权限和时间戳。
-///
-/// 大文件必须自己读自己写，因为**快的那条路不报进度**——用户看着一个 4 GB 的
-/// 窗口十几秒不动，只能判断成卡死了。用 1 MiB 的块，在 SSD 上仍然能跑到
-/// 每秒一两 GB，代价可以忽略。
-pub const PACED_ABOVE: u64 = 8 << 20;
-const CHUNK: usize = 1 << 20;
-
-/// 搬运的两个阶段。搬完还要读回来核一遍——那一步用户也要看得见，
-/// 否则 4 GB 复制完界面停住几秒，看着像又卡了。
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Phase {
-    #[default]
-    Writing,
-    Verifying,
+/// 复制一个文件或整个目录。默认快速模式：只核对大小，不逐字节比较。
+#[allow(dead_code)]
+pub fn copy_path(src: &Path, dst: &Path) -> std::io::Result<()> {
+    copy_path_paced(src, dst, CopyMode::Fast, &|_| {}, &|_| {}, &|_| {}, &DONT_CANCEL)
 }
 
-/// 把一个文件读完算 sha256，边走边能取消、边报进度。
-///
-/// 用 sha2 而不是自己写：账本里那套也是 Sha256，两边的哈希可以直接比对。
+/// 带进度、取消和模式选择的复制。真正的实现见 `skyarchive-transfer`。
+#[allow(clippy::too_many_arguments)]
+pub fn copy_path_paced(
+    src: &Path,
+    dst: &Path,
+    mode: CopyMode,
+    phase: &(dyn Fn(Phase) + Sync),
+    progress: &(dyn Fn(u64) + Sync),
+    verify_progress: &(dyn Fn(u64) + Sync),
+    cancel: &std::sync::atomic::AtomicBool,
+) -> std::io::Result<()> {
+    let parallelism = std::env::var("SKYARC_COPY_THREADS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0)
+        .clamp(0, 64);
+    let opts = skyarchive_transfer::Options {
+        mode,
+        parallelism,
+        ..Default::default()
+    };
+    let is_dir = std::fs::symlink_metadata(src)
+        .map(|m| m.is_dir())
+        .unwrap_or(false);
+    if is_dir {
+        skyarchive_transfer::copy_path_parallel(
+            src,
+            dst,
+            opts,
+            cancel,
+            phase,
+            progress,
+            verify_progress,
+        )
+    } else {
+        skyarchive_transfer::copy_path(
+            src,
+            dst,
+            opts,
+            cancel,
+            phase,
+            progress,
+            verify_progress,
+        )
+    }
+}
+
+/// 移动一个文件或目录。同卷改名，跨卷复制 + 删除。
+pub fn move_path(src: &Path, dst: &Path) -> std::io::Result<()> {
+    skyarchive_transfer::move_path(
+        src,
+        dst,
+        skyarchive_transfer::Options::fast(),
+        &DONT_CANCEL,
+        &|_| {},
+        &|_| {},
+        &|_| {},
+    )
+}
+
+/// 删除文件或整个目录。
+pub fn remove_path(p: &Path) -> std::io::Result<()> {
+    skyarchive_transfer::remove_path(p)
+}
+
+/// 把一个文件读完算 sha256。保留在界面层，给测试和以后需要内容指纹的地方用。
+#[allow(dead_code)]
 pub fn hash_file(
     path: &Path,
     cancel: &std::sync::atomic::AtomicBool,
@@ -55,7 +104,7 @@ pub fn hash_file(
 
     let mut f = std::fs::File::open(path)?;
     let mut h = Sha256::new();
-    let mut buf = vec![0u8; CHUNK];
+    let mut buf = vec![0u8; 1 << 20];
     let mut total = 0u64;
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -74,168 +123,6 @@ pub fn hash_file(
     }
     Ok((format!("{:x}", h.finalize()), total))
 }
-
-/// 复制，边走边报进度，中途能被取消，**搬完还要核一遍**。
-///
-/// `progress` 收到的是「这次新增了多少字节」（两个阶段都会报），累计由调用方算。
-///
-/// 校验不是可选项：磁盘满、U 盘被拔、写入静默失败都会产出
-/// 「大小对、内容坏」的文件，而且不报错。一个宣称「知道这份数据是什么」的工具，
-/// 自己搬出来的东西却不敢担保，账本做得再硬也白搭。
-///
-/// 代价是 4 GB 要多读一遍（几秒）。值得——没有它我们只是「声称」搬对了。
-pub fn copy_path_paced(
-    src: &Path,
-    dst: &Path,
-    phase: &dyn Fn(Phase),
-    progress: &dyn Fn(u64),
-    verify_progress: &dyn Fn(u64),
-    cancel: &std::sync::atomic::AtomicBool,
-) -> std::io::Result<()> {
-    use std::sync::atomic::Ordering;
-
-    let md = std::fs::metadata(src)?;
-    if md.is_dir() {
-        std::fs::create_dir_all(dst)?;
-        for entry in std::fs::read_dir(src)? {
-            let entry = entry?;
-            copy_path_paced(
-                &entry.path(),
-                &dst.join(entry.file_name()),
-                phase,
-                progress,
-                verify_progress,
-                cancel,
-            )?;
-            if cancel.load(Ordering::Relaxed) {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Interrupted,
-                    "已取消",
-                ));
-            }
-        }
-        return Ok(());
-    }
-
-    // 符号链接：复制链接本身，不跟随。跟随的话一个指向 / 的链接会把整盘拷走。
-    let smd = std::fs::symlink_metadata(src)?;
-    if smd.file_type().is_symlink() {
-        #[cfg(unix)]
-        {
-            let target = std::fs::read_link(src)?;
-            let _ = std::fs::remove_file(dst);
-            std::os::unix::fs::symlink(target, dst)?;
-            progress(0);
-            return Ok(());
-        }
-        #[cfg(not(unix))]
-        {
-            std::fs::copy(src, dst)?;
-            progress(0);
-            return Ok(());
-        }
-    }
-
-    let size = md.len();
-    phase(Phase::Writing);
-
-    // 大文件边读边算源哈希（几乎免费）；小文件交给内核拷，之后再读一遍算
-    let src_sha: String = if size < PACED_ABOVE {
-        std::fs::copy(src, dst)?;
-        progress(size);
-        hash_file(src, cancel, &|_| {})?.0
-    } else {
-        use sha2::{Digest, Sha256};
-        use std::io::{Read, Write};
-        let mut r = std::fs::File::open(src)?;
-        let mut w = std::fs::File::create(dst)?;
-        let mut buf = vec![0u8; CHUNK];
-        let mut hasher = Sha256::new();
-        let mut moved = 0u64;
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                drop(w);
-                let _ = std::fs::remove_file(dst);
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::Interrupted,
-                    "已取消",
-                ));
-            }
-            let n = match r.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) => {
-                    drop(w);
-                    let _ = std::fs::remove_file(dst);
-                    return Err(e);
-                }
-            };
-            if let Err(e) = w.write_all(&buf[..n]) {
-                drop(w);
-                let _ = std::fs::remove_file(dst);
-                return Err(e);
-            }
-            hasher.update(&buf[..n]);
-            moved += n as u64;
-            progress(n as u64);
-        }
-        w.flush()?;
-        // 必须落盘再核：不 sync 的话读回来的是页缓存，
-        // 校验的是「我刚才写的对不对」，不是「盘上到底存了什么」
-        w.sync_all()?;
-        let _ = std::fs::set_permissions(dst, md.permissions());
-        if moved != size {
-            let _ = std::fs::remove_file(dst);
-            return Err(std::io::Error::other(format!(
-                "复制过程中源文件变了：{size} -> {moved}"
-            )));
-        }
-        format!("{:x}", hasher.finalize())
-    };
-
-    phase(Phase::Verifying);
-    let (dst_sha, dst_len) = match hash_file(dst, cancel, verify_progress) {
-        Ok(v) => v,
-        Err(e) => {
-            let _ = std::fs::remove_file(dst);
-            return Err(e);
-        }
-    };
-    if dst_len != size || dst_sha != src_sha {
-        let _ = std::fs::remove_file(dst);
-        return Err(std::io::Error::other(format!(
-            "搬完校验不通过（源 {size} 字节 {}，目标 {dst_len} 字节 {}）——目标已删，源文件没动",
-            &src_sha[..12.min(src_sha.len())],
-            &dst_sha[..12.min(dst_sha.len())],
-        )));
-    }
-    Ok(())
-}
-
-/// 移动一个文件或目录。
-///
-/// 同一卷上就是改名，瞬间完成；跨卷（比如从 / 到 U 盘）改名会失败，
-/// 退回复制 + 删除。`mv` 也是这么干的。
-pub fn move_path(src: &Path, dst: &Path) -> std::io::Result<()> {
-    match std::fs::rename(src, dst) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            copy_path(src, dst)?;
-            remove_path(src)
-        }
-    }
-}
-
-/// 删除一个文件或整个目录。
-pub fn remove_path(p: &Path) -> std::io::Result<()> {
-    let md = std::fs::symlink_metadata(p)?;
-    if md.is_dir() {
-        std::fs::remove_dir_all(p)
-    } else {
-        std::fs::remove_file(p)
-    }
-}
-
 /// 移入系统回收站。
 ///
 /// Linux 走 `gio trash`：它会按 XDG 规范写 `.trashinfo`，将来「从回收站恢复」

@@ -1,0 +1,19 @@
+[package]
+name = "skyarchive-transfer"
+description = "天网档案的搬运引擎：快速复制、可选校验、跨卷移动"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Ioctl"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[[bin]]
+name = "transfer-bench"
+path = "src/bin/transfer_bench.rs"

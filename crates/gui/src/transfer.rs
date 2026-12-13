@@ -5,9 +5,10 @@
 //!
 //! 设计上只做三件必要的事，不引异步运行时（tokio 那套在这里是纯负担）：
 //!
-//! 1. **一个工作线程**，从 channel 收任务。多次操作自然排队，不并发搬同一个盘
-//!    （并发搬反而更慢：磁头/队列在打架）。
-//! 2. **进度用一把锁共享**。worker 每搬 1 MiB 写一次，界面每帧读一次。
+//! 1. **一个任务线程**，从 channel 收任务；多次用户操作自然排队。
+//!    单个目录内部由 skyarchive-transfer 按 SKYARC_COPY_THREADS（默认 4）
+//!    并发搬文件；单个大文件仍然只有一个 worker，不切片并行。
+//! 2. **进度用一把锁共享**。worker 每搬一块（默认 4 MiB）写一次，界面每帧读一次。
 //!    锁只在加一个数字时持有，不会被 IO 拖住。
 //! 3. **取消用原子标志**，合作式：每块检查一次。取消时把写了半个的目标文件删掉，
 //!    不留残骸在别人的目录里。
@@ -52,6 +53,8 @@ pub struct Job {
     /// 搬到哪一栏。进度就显示在那一栏的状态条上——文件正往那儿写。
     pub dest_pane: usize,
     pub kind: Kind,
+    /// 快速 / 校验。默认快速，`SKYARC_VERIFY=1` 可切校验。
+    pub mode: platform::CopyMode,
     pub via: Via,
 }
 
@@ -150,21 +153,17 @@ pub fn run_job(
     paths: &[PathBuf],
     dest: &Path,
     kind: Kind,
-    phase: &dyn Fn(platform::Phase),
-    progress: &dyn Fn(u64),
-    verify_progress: &dyn Fn(u64),
+    mode: platform::CopyMode,
+    phase: &(dyn Fn(platform::Phase) + Sync),
+    progress: &(dyn Fn(u64) + Sync),
+    verify_progress: &(dyn Fn(u64) + Sync),
     cancel: &AtomicBool,
-    mut on_item: impl FnMut(usize, &str),
+    on_item: impl FnMut(usize, &str) + Send,
 ) -> (Vec<(PathBuf, PathBuf)>, Vec<String>, bool) {
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let mut problems: Vec<String> = Vec::new();
-    let mut cancelled = false;
-
+    // 先把「真正要处理的项 + 最终目标名」定下来。
+    // 同名不覆盖的检查必须在并发之前做，否则两个 worker 会抢同一个名字。
+    let mut jobs: Vec<(usize, PathBuf, PathBuf, String)> = Vec::new();
     for (i, src) in paths.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
-            cancelled = true;
-            break;
-        }
         // 拖回原目录 / 粘到原目录：跳过。不跳会凭空多出一个「xxx 副本」。
         if src.parent() == Some(dest) {
             continue;
@@ -173,22 +172,49 @@ pub fn run_job(
             continue;
         };
         let name_str = name.to_string_lossy().into_owned();
-        on_item(i, &name_str);
-
         let mut target = dest.join(&name);
-        // 同名不覆盖：覆盖不可逆，不该由一次拖拽决定
         if target.exists() {
             target = unique_path(&target);
         }
+        jobs.push((i, src.clone(), target, name_str));
+    }
+    if jobs.is_empty() {
+        return (Vec::new(), Vec::new(), false);
+    }
 
-        let r = match kind {
-            Kind::Copy => {
-                platform::copy_path_paced(src, &target, phase, progress, verify_progress, cancel)
-            }
-            Kind::Move => move_paced(src, &target, phase, progress, verify_progress, cancel),
-        };
-        match r {
-            Ok(()) => moved.push((src.clone(), target)),
+    let all_files = jobs.iter().all(|(_, src, _, _)| {
+        std::fs::symlink_metadata(src)
+            .map(|m| m.is_file())
+            .unwrap_or(false)
+    });
+
+    let on_item = Mutex::new(on_item);
+    if all_files && jobs.len() > 1 {
+        return run_parallel(
+            &jobs,
+            kind,
+            mode,
+            phase,
+            progress,
+            verify_progress,
+            cancel,
+            &on_item,
+        );
+    }
+
+    let mut moved = Vec::new();
+    let mut problems = Vec::new();
+    let mut cancelled = false;
+    for (i, src, target, name_str) in jobs {
+        if cancel.load(Ordering::Relaxed) {
+            cancelled = true;
+            break;
+        }
+        if let Ok(mut f) = on_item.lock() {
+            f(i, &name_str);
+        }
+        match copy_one(&src, &target, kind, mode, phase, progress, verify_progress, cancel) {
+            Ok(()) => moved.push((src, target)),
             Err(e) => {
                 if e.kind() == std::io::ErrorKind::Interrupted {
                     cancelled = true;
@@ -201,6 +227,121 @@ pub fn run_job(
     (moved, problems, cancelled)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn run_parallel<F>(
+    jobs: &[(usize, PathBuf, PathBuf, String)],
+    kind: Kind,
+    mode: platform::CopyMode,
+    phase: &(dyn Fn(platform::Phase) + Sync),
+    progress: &(dyn Fn(u64) + Sync),
+    verify_progress: &(dyn Fn(u64) + Sync),
+    cancel: &AtomicBool,
+    on_item: &Mutex<F>,
+) -> (Vec<(PathBuf, PathBuf)>, Vec<String>, bool)
+where
+    F: FnMut(usize, &str) + Send,
+{
+    use std::collections::VecDeque;
+    use std::sync::atomic::AtomicUsize;
+
+    let queue = Mutex::new((0..jobs.len()).collect::<VecDeque<usize>>());
+    let ok: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+    let errs: Mutex<Vec<(usize, String)>> = Mutex::new(Vec::new());
+    let done = AtomicUsize::new(0);
+
+    let env_threads = std::env::var("SKYARC_COPY_THREADS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    let wanted = if env_threads == 0 {
+        platform::auto_parallelism(
+            jobs.first()
+                .and_then(|(_, _, dst, _)| dst.parent())
+                .unwrap_or_else(|| std::path::Path::new(".")),
+        )
+    } else {
+        env_threads
+    };
+    let threads = wanted.max(1).min(jobs.len());
+
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            let _ = scope.spawn(|| loop {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let idx = {
+                    let Ok(mut q) = queue.lock() else { break };
+                    q.pop_front()
+                };
+                let Some(idx) = idx else { break };
+                let (_, src, target, name) = &jobs[idx];
+
+                let n = done.fetch_add(1, Ordering::Relaxed);
+                if let Ok(mut f) = on_item.lock() {
+                    f(n, name);
+                }
+
+                match copy_one(
+                    src,
+                    target,
+                    kind,
+                    mode,
+                    phase,
+                    progress,
+                    verify_progress,
+                    cancel,
+                ) {
+                    Ok(()) => {
+                        if let Ok(mut v) = ok.lock() {
+                            v.push(idx);
+                        }
+                    }
+                    Err(e) => {
+                        if e.kind() == std::io::ErrorKind::Interrupted {
+                            cancel.store(true, Ordering::Relaxed);
+                            break;
+                        }
+                        if let Ok(mut v) = errs.lock() {
+                            v.push((idx, format!("{name}：{e}")));
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    let cancelled = cancel.load(Ordering::Relaxed);
+    let mut done_idx = ok.into_inner().unwrap_or_default();
+    done_idx.sort_unstable();
+    let moved = done_idx
+        .into_iter()
+        .map(|i| (jobs[i].1.clone(), jobs[i].2.clone()))
+        .collect();
+    let mut errors = errs.into_inner().unwrap_or_default();
+    errors.sort_by_key(|(i, _)| *i);
+    let problems = errors.into_iter().map(|(_, e)| e).collect();
+    (moved, problems, cancelled)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn copy_one(
+    src: &Path,
+    target: &Path,
+    kind: Kind,
+    mode: platform::CopyMode,
+    phase: &(dyn Fn(platform::Phase) + Sync),
+    progress: &(dyn Fn(u64) + Sync),
+    verify_progress: &(dyn Fn(u64) + Sync),
+    cancel: &AtomicBool,
+) -> std::io::Result<()> {
+    match kind {
+        Kind::Copy => {
+            platform::copy_path_paced(src, target, mode, phase, progress, verify_progress, cancel)
+        }
+        Kind::Move => move_paced(src, target, mode, phase, progress, verify_progress, cancel),
+    }
+}
 fn worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>) {
     while let Ok(job) = rx.recv() {
         let kind = job.kind;
@@ -273,6 +414,7 @@ fn worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>) {
             &job.paths,
             &job.dest,
             kind,
+            job.mode,
             &phase_cb,
             &cb,
             &verify_cb,
@@ -320,9 +462,10 @@ fn worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>) {
 fn move_paced(
     src: &Path,
     dst: &Path,
-    phase: &dyn Fn(platform::Phase),
-    progress: &dyn Fn(u64),
-    verify_progress: &dyn Fn(u64),
+    mode: platform::CopyMode,
+    phase: &(dyn Fn(platform::Phase) + Sync),
+    progress: &(dyn Fn(u64) + Sync),
+    verify_progress: &(dyn Fn(u64) + Sync),
     cancel: &AtomicBool,
 ) -> std::io::Result<()> {
     match std::fs::rename(src, dst) {
@@ -340,7 +483,7 @@ fn move_paced(
             // .part 残片，而不是丢一个文件。
             let tmp = part_path(dst);
             let _ = std::fs::remove_file(&tmp);
-            platform::copy_path_paced(src, &tmp, phase, progress, verify_progress, cancel)?;
+            platform::copy_path_paced(src, &tmp, mode, phase, progress, verify_progress, cancel)?;
             if let Err(e) = std::fs::rename(&tmp, dst) {
                 let _ = std::fs::remove_file(&tmp);
                 return Err(e);
@@ -403,6 +546,7 @@ mod tests {
             &[src_dir.join("big.bin")],
             &dst_dir,
             Kind::Copy,
+            platform::CopyMode::Fast,
             &|_| {},
             &|n| {
                 s2.fetch_add(n, Ordering::Relaxed);
@@ -445,6 +589,7 @@ mod tests {
             &[src_dir.join("huge.bin")],
             &dst_dir,
             Kind::Copy,
+            platform::CopyMode::Fast,
             &|_| {},
             &|_| {},
             &|_| {},
@@ -477,6 +622,7 @@ mod tests {
             &[a.join("x.txt")],
             &b,
             Kind::Copy,
+            platform::CopyMode::Fast,
             &|_| {},
             &|_| {},
             &|_| {},
@@ -518,6 +664,7 @@ mod tests {
             &[a.join("small.txt"), a.join("big.bin")],
             &b,
             Kind::Copy,
+            platform::CopyMode::Fast,
             &|_| {},
             &|_| {},
             &|_| {},
@@ -565,6 +712,7 @@ mod tests {
             &[a.join("x.txt")],
             &b,
             Kind::Copy,
+            platform::CopyMode::Fast,
             &|_| {},
             &|_| {},
             &|_| {},

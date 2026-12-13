@@ -32,8 +32,10 @@
 //! 5. 界面上不出现「账本」「事件」「哈希链」这类内部词。
 
 mod agents;
+mod bg;
 mod icons;
 mod platform;
+mod shell_icons;
 mod svg_icons;
 mod term;
 mod tray;
@@ -542,6 +544,10 @@ struct App {
     icons: svg_icons::Icons,
     /// 后台搬运。复制/移动都在工作线程上跑，界面不冻。
     tx: transfer::Tx,
+    /// 后台目录扫描 / 删除 / 撤销。
+    bg: bg::Bg,
+    /// 每个窗格的目录扫描代号：旧扫描回来时直接丢掉。
+    scan_gen: [u64; 4],
     /// 这次搬运完成后要不要清空剪贴板（剪切成功才清）。
     pending_cut_clear: bool,
     /// 首帧已经画完了吗。窗口一出现就置真，然后补做那些「不着急但费时」的事。
@@ -818,6 +824,8 @@ impl App {
             icon_tex: None,
             icons: svg_icons::Icons::new(),
             tx: transfer::Tx::new(),
+            bg: bg::Bg::new(),
+            scan_gen: [0; 4],
             pending_cut_clear: false,
             booted: false,
             vis_cache: [None, None, None, None],
@@ -891,7 +899,7 @@ impl App {
         let boot = std::time::Instant::now();
         // 按恢复后的栏数加载：三栏/四栏时只加载前两栏，
         // 第三第四栏会显示成空的（项数 0），看着像目录读失败了
-        app.load_all();
+        app.reload();
         if std::env::var("SKYARC_DEBUG_BOOT").is_ok() {
             eprintln!("[boot] 两栏目录 {:?}", boot.elapsed());
         }
@@ -1027,7 +1035,7 @@ impl App {
                 }
                 _ => PaneLayout::Two,
             };
-            app.load_all();
+            app.reload();
         }
         // 多选也得能在截图里验：Ctrl+点、Shift+范围都是鼠标活儿，
         // 自截图的流程里没人点。SKYARC_MARKS="0,2,3" 直接把标记摆好。
@@ -1276,108 +1284,135 @@ impl App {
     }
 
     /// 刷新所有显示中的窗格。
+    /// QA/截图需要「这一帧就有条目」；普通启动走异步，别让大目录卡住首帧。
+    fn reload(&mut self) {
+        let qa = std::env::var_os("SKYARC_SELECT").is_some()
+            || std::env::var_os("SKYARC_MARKS").is_some()
+            || std::env::var_os("SKYARC_SCREENSHOT").is_some();
+        if qa {
+            self.load_all_sync();
+        } else {
+            self.load_all();
+        }
+    }
+
+    fn load_all_sync(&mut self) {
+        for i in 0..self.layout.count() {
+            self.load_pane_sync(i);
+        }
+    }
+
+    fn load_pane_sync(&mut self, side: usize) {
+        let cwd = self.pane_ref(side).cwd.clone();
+        self.scan_gen[side] = self.scan_gen[side].wrapping_add(1);
+        let gen = self.scan_gen[side];
+        if let bg::Msg::Dir(d) = bg::scan_dir(side, gen, cwd) {
+            self.apply_dir_scan(d);
+        }
+    }
     fn load_all(&mut self) {
         for i in 0..self.layout.count() {
             self.load_pane(i);
         }
     }
 
+    /// 发起一次后台目录扫描。旧结果靠 `scan_gen` 丢弃。
     fn load_pane(&mut self, side: usize) {
-        for s in [side] {
-            let mut out = Vec::new();
-            let mut err = None;
-            {
-                let pane = self.pane_ref(s);
-                match std::fs::read_dir(&pane.cwd) {
-                    Ok(rd) => {
-                        for e in rd.flatten() {
-                            let path = e.path();
-                            let md = e.metadata().ok();
-                            let name = e.file_name().to_string_lossy().into_owned();
-                            let key = path.to_string_lossy().into_owned();
-                            let facts = self.facts.get(&key).cloned().unwrap_or_default();
-                            if std::env::var("SKYARC_DEBUG_FACTS").is_ok() && key.contains("周报") {
-                                eprintln!(
-                                    "[facts] key={key:?} 命中={} agent={:?} creator={:?} 账本里的键={:?}",
-                                    self.facts.contains_key(&key),
-                                    facts.agent,
-                                    facts.creator,
-                                    self.facts.keys().filter(|k| k.contains("周报")).collect::<Vec<_>>()
-                                );
-                            }
-                            let by_agent = facts.agent.is_some();
-                            let is_dir = md.as_ref().map(|m| m.is_dir()).unwrap_or(false);
-                            let modified = md.as_ref().and_then(|m| m.modified().ok());
-                            // 这个文件比账本还老，又没有记录 → 工具对它一无所知
-                            let predates_ledger = facts.touches == 0
-                                && match (modified, self.ledger_start) {
-                                    (Some(m), Some(s)) => m < s,
-                                    _ => false,
-                                };
-                            out.push(Entry {
-                                hidden: name.starts_with('.'),
-                                kind: icons::kind_of(&name, is_dir),
-                                // agent 建的文件优先算「AI」，压过按路径猜的来源——
-                                // 「谁建的」比「放在哪」更是这个产品要回答的问题。
-                                // 有账本记录就以记录为准：
-                                //   agent 干的 → AI
-                                //   记着创建者但不是 agent → 人
-                                // 没有记录才退回按路径判断（只有系统/软件包目录能可靠判断）
-                                origin: {
-                                    let o = if by_agent {
-                                    Origin::Ai
-                                } else if facts.creator.is_some() {
-                                    Origin::Personal
-                                } else {
-                                    classify(&path)
-                                };
-                                    if std::env::var("SKYARC_DEBUG_ORIGIN").is_ok() {
-                                        eprintln!("[origin] {:<28} {}", path.display(), o.label());
-                                    }
-                                    o
-                                },
-                                is_link: e.file_type().map(|t| t.is_symlink()).unwrap_or(false),
-                                name,
-                                path,
-                                is_dir,
-                                size: md.as_ref().map(|m| m.len()).unwrap_or(0),
-                                modified,
-                                touches: facts.touches,
-                                creator: facts.creator.clone(),
-                                by_agent,
-                                predates_ledger,
-                            });
-                        }
-                    }
-                    Err(e) => err = Some(format!("读目录失败 {}：{e}", pane.cwd.display())),
-                }
-            }
-            if let Some(e) = err {
-                self.note_err(e);
-            }
-            out.sort_by(|a, b| {
-                b.is_dir
-                    .cmp(&a.is_dir)
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            });
-            // 内容变了：让所有栏的过滤缓存全部作废（宁可多算一次，
-            // 也不能因为「这一栏没变」而让另一栏显示上一个目录的结果）
-            self.entries_ver = self.entries_ver.wrapping_add(1);
-            let pane = self.pane(s);
-            pane.entries = out;
-            pane.cursor = None;
-            // 标记必须一起清：它存的是行号，换了目录就是另一批文件了。
-            // 不清的话，切目录后按删除会删掉「同样是第 3 行」的另一个文件。
-            pane.marks.clear();
-        }
+        let cwd = self.pane_ref(side).cwd.clone();
+        self.scan_gen[side] = self.scan_gen[side].wrapping_add(1);
+        let gen = self.scan_gen[side];
+        self.bg.submit(move || bg::scan_dir(side, gen, cwd));
     }
 
+    /// 后台扫描回来：在 UI 线程补账本 facts，再换掉窗格内容。
+    fn apply_dir_scan(&mut self, d: bg::DirScan) {
+        if d.gen != self.scan_gen[d.side] {
+            return;
+        }
+        if self.pane_ref(d.side).cwd != d.cwd {
+            return;
+        }
+        let mut out = Vec::with_capacity(d.entries.len());
+        for r in d.entries {
+            let key = r.path.to_string_lossy().into_owned();
+            let facts = self.facts.get(&key).cloned().unwrap_or_default();
+            let by_agent = facts.agent.is_some();
+            let predates_ledger = facts.touches == 0
+                && match (r.modified, self.ledger_start) {
+                    (Some(m), Some(s)) => m < s,
+                    _ => false,
+                };
+            let origin = if by_agent {
+                Origin::Ai
+            } else if facts.creator.is_some() {
+                Origin::Personal
+            } else {
+                classify(&r.path)
+            };
+            out.push(Entry {
+                hidden: r.hidden,
+                kind: icons::kind_of(&r.name, r.is_dir),
+                origin,
+                is_link: r.is_link,
+                name: r.name,
+                path: r.path,
+                is_dir: r.is_dir,
+                size: r.size,
+                modified: r.modified,
+                touches: facts.touches,
+                creator: facts.creator.clone(),
+                by_agent,
+                predates_ledger,
+            });
+        }
+        if let Some(e) = d.err {
+            self.note_err(e);
+        }
+        out.sort_by(|a, b| {
+            b.is_dir
+                .cmp(&a.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        self.entries_ver = self.entries_ver.wrapping_add(1);
+        let pane = self.pane(d.side);
+        pane.entries = out;
+        pane.cursor = None;
+        pane.marks.clear();
+    }
+    fn poll_bg(&mut self, ctx: &egui::Context) {
+        while let Some(msg) = self.bg.poll() {
+            match msg {
+                bg::Msg::Dir(d) => {
+                    self.apply_dir_scan(d);
+                    ctx.request_repaint();
+                }
+                bg::Msg::Notice {
+                    text,
+                    error,
+                    refresh,
+                } => {
+                    if error {
+                        self.note_err(text);
+                    } else {
+                        self.note_ok(text);
+                    }
+                    if refresh {
+                        self.load_all();
+                    }
+                    ctx.request_repaint();
+                }
+            }
+        }
+    }
     fn nav(&mut self, side: usize, p: PathBuf) {
         for s in [side] {
             let pane = self.pane(s);
             pane.cwd = p.clone();
             pane.input = pane.cwd.to_string_lossy().into_owned();
             pane.push_hist(p.clone());
+            pane.entries.clear();
+            pane.cursor = None;
+            pane.marks.clear();
         }
         self.load_pane(side);
         // 内嵌终端跟着走：在左边进到哪个目录，终端就在哪个目录。
@@ -1404,6 +1439,9 @@ impl App {
             pane.hist_pos = (pane.hist_pos as isize + delta) as usize;
             pane.cwd = target.clone();
             pane.input = pane.cwd.to_string_lossy().into_owned();
+            pane.entries.clear();
+            pane.cursor = None;
+            pane.marks.clear();
         }
         self.load_pane(side);
         if let Some(t) = &mut self.term {
@@ -1968,6 +2006,7 @@ impl App {
             dest: dest.to_path_buf(),
             dest_pane,
             kind,
+            mode: platform::CopyMode::from_env(),
             via,
         });
     }
@@ -2032,17 +2071,24 @@ impl App {
             return;
         };
         let label = op.label.clone();
-        let (done, problems) = apply_undo(op.steps);
-        self.load_all();
-        match problems.first() {
-            None => self.note_ok(format!("已撤销：{label}")),
-            Some(first) => self.note_err(format!(
-                "撤销 {done} 项，但有问题：{first}（共 {} 处）",
-                problems.len()
-            )),
-        }
+        let steps = op.steps;
+        self.note_ok(format!("正在撤销：{label}…"));
+        self.bg.submit(move || {
+            let (done, problems) = apply_undo(steps);
+            let (text, error) = match problems.first() {
+                None => (format!("已撤销：{label}"), false),
+                Some(first) => (
+                    format!("撤销 {done} 项，但有问题：{first}（共 {} 处）", problems.len()),
+                    true,
+                ),
+            };
+            bg::Msg::Notice {
+                text,
+                error,
+                refresh: true,
+            }
+        });
     }
-
     fn _unused_marker(&mut self) {}
 
     fn do_delete(&mut self, permanent: bool) {
@@ -2051,33 +2097,11 @@ impl App {
             self.note_err("先选一个文件");
             return;
         }
-        let mut done = 0usize;
-        let mut first_err: Option<String> = None;
-        for p in &paths {
-            // 移入回收站走 gio：它会按 XDG 规范写 .trashinfo，
-            // 将来"恢复"要靠那份元数据，自己手写容易漏。
-            let r = if permanent {
-                platform::remove_path(p)
-            } else {
-                platform::trash(p)
-            };
-            match r {
-                Ok(()) => done += 1,
-                Err(e) => {
-                    if first_err.is_none() {
-                        first_err = Some(format!("{e}"));
-                    }
-                }
-            }
-        }
-        self.load_all();
+        let n = paths.len();
         let verb = if permanent { "永久删除" } else { "移入回收站" };
-        match first_err {
-            Some(e) => self.note_err(format!("{verb} {done} 项，另有失败：{e}")),
-            None => self.note_ok(format!("{verb} {done} 项")),
-        }
+        self.bg.submit(move || bg::delete_paths(paths, permanent));
+        self.note_ok(format!("正在{verb} {n} 项…"));
     }
-
     fn do_new_dir(&mut self) {
         let cwd = self.pane_ref(self.active).cwd.clone();
         let mut target = cwd.join("新建文件夹");
@@ -2089,9 +2113,35 @@ impl App {
         match std::fs::create_dir(&target) {
             Ok(()) => {
                 let side = self.active;
-                self.load_pane(side);
-                // 建完立刻选中它并进入改名——建完还要再点一次改名是多余的一步。
+                // 目录扫描现在是异步的；新建这一项直接插进当前列表，
+                // 用户按完 F7 就能立刻改名，不用等后台扫完。
+                let name = target
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "新建文件夹".into());
+                let entry = Entry {
+                    path: target.clone(),
+                    kind: icons::kind_of(&name, true),
+                    origin: classify(&target),
+                    name,
+                    is_dir: true,
+                    is_link: false,
+                    size: 0,
+                    modified: Some(std::time::SystemTime::now()),
+                    touches: 0,
+                    creator: None,
+                    by_agent: false,
+                    predates_ledger: false,
+                    hidden: false,
+                };
+                self.entries_ver = self.entries_ver.wrapping_add(1);
                 let pane = self.pane(side);
+                pane.entries.push(entry);
+                pane.entries.sort_by(|a, b| {
+                    b.is_dir
+                        .cmp(&a.is_dir)
+                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                });
                 if let Some(idx) = pane.entries.iter().position(|e| e.path == target) {
                     pane.cursor = Some(idx);
                     let text = pane.entries[idx].name.clone();
@@ -2709,6 +2759,7 @@ impl eframe::App for App {
         // 首帧耗时：图标光栅化、字体、第一张缩略图都在这一帧里。
         // 它决定窗口「出来」的那一下顺不顺。
         let t_frame = std::time::Instant::now();
+        self.poll_bg(ui.ctx());
 
         // Alt+F4、任务栏右键关闭、系统退出——这些都不经过标题栏那个按钮，
         // 所以它们也要过同一道关。否则「有活干时别直接退」只挡了一半入口，
@@ -2775,7 +2826,7 @@ impl eframe::App for App {
             // facts 还是空的（账本延到首帧之后才读），于是所有文件都是
             // 「不是 agent 建的」。facts 到手了却不重算，界面就永远不变紫——
             // 这一条是「启动瘦身」那次改动带进来的回归，靠演示账本才照出来。
-            self.load_all();
+            self.reload();
 
             // QA 选中的旋钮要在这里再设一次。
             //
@@ -6058,7 +6109,7 @@ fn pane_ui(
                         rect.left_center() + vec2(13.0, 0.0),
                         vec2(14.0, 14.0),
                     );
-                    paint_kind(ui.painter(), ui.ctx(), icons, icon_rect, e.kind);
+                    paint_kind(ui.painter(), ui.ctx(), icons, icon_rect, &e.path, e.is_dir, e.kind);
                     // 被记账碰过的，在图标右上角点一个小点（不占位、不用颜色）
                     if e.touches > 0 && !e.is_dir {
                         painter.circle_filled(
@@ -6214,6 +6265,8 @@ fn grid_rows(
                 &ctx,
                 icons,
                 thumb_box.shrink(thumb_box.width() * 0.22),
+                &path,
+                true,
                 icons::FileKind::Folder,
             );
         } else if thumbs::is_image(&path) {
@@ -6239,6 +6292,8 @@ fn grid_rows(
                     &ctx,
                     icons,
                     thumb_box.shrink(thumb_box.width() * 0.22),
+                    &path,
+                    is_dir,
                     icons::kind_of(&name, is_dir),
                 ),
             }
@@ -6249,6 +6304,8 @@ fn grid_rows(
                 &ctx,
                 icons,
                 thumb_box.shrink(thumb_box.width() * 0.22),
+                &path,
+                is_dir,
                 icons::kind_of(&name, is_dir),
             );
         }
@@ -6433,7 +6490,11 @@ mod tests {
     #[test]
     fn crumb_segments_do_not_double_the_separator() {
         let sep = std::path::MAIN_SEPARATOR;
-        let p = PathBuf::from(format!("/{sep}home{sep}me"));
+        let p = if cfg!(windows) {
+            PathBuf::from(format!("C:{sep}home{sep}me"))
+        } else {
+            PathBuf::from(format!("/{sep}home{sep}me"))
+        };
         let mut chain: Vec<PathBuf> = p.ancestors().map(|x| x.to_path_buf()).collect();
         chain.reverse();
         let joined: String = chain
@@ -6790,8 +6851,14 @@ fn paint_kind(
     ctx: &egui::Context,
     icons: &mut svg_icons::Icons,
     rect: egui::Rect,
+    path: &Path,
+    is_dir: bool,
     kind: icons::FileKind,
 ) {
+    // Windows 上优先用系统为这个扩展名注册的图标；取不到才回退到 Lucide。
+    if shell_icons::paint(painter, ctx, path, is_dir, rect) {
+        return;
+    }
     svg_icons::paint(
         painter,
         ctx,
@@ -6834,7 +6901,7 @@ fn transfer_paths(
     let kind = if cut { transfer::Kind::Move } else { transfer::Kind::Copy };
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let (moved, problems, _) =
-        transfer::run_job(&paths, dest, kind, &|_| {}, &|_| {}, &|_| {}, &cancel, |_, _| {});
+        transfer::run_job(&paths, dest, kind, platform::CopyMode::from_env(), &|_| {}, &|_| {}, &|_| {}, &cancel, |_, _| {});
     (moved, problems.into_iter().next())
 }
 
