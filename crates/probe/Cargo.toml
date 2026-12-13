@@ -1,0 +1,23 @@
+[package]
+name = "skyarchive-probe"
+description = "天网档案的采集后端：平台相关，一个平台一份"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+skyarchive = { path = "../core" }
+serde.workspace = true
+libc.workspace = true
+
+# —— Windows 专用：ETW 采集 ——
+#
+# 只在目标平台是 Windows 时才拉进来。Linux 上这条依赖根本不参与构建，
+# 所以 Linux 版的编译时间、体积、依赖树一个字节都没变。
+#
+# 为什么是 ferrisetw：它是 KrabsETW 的 Rust 移植，封装了
+# StartTrace / EnableTraceEx2 / OpenTrace / ProcessTrace 这一套，
+# 让调用方只需要写「订阅哪个 provider、收到事件怎么办」。
+[target.'cfg(windows)'.dependencies]
+ferrisetw = "1.2"

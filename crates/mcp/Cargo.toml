@@ -1,0 +1,19 @@
+[package]
+name = "skyarc-mcp"
+description = "天网档案的 MCP 服务：让 agent 能问「这个文件发生过什么」"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "skyarc-mcp"
+path = "src/main.rs"
+
+[dependencies]
+skyarchive = { path = "../core" }
+skyarchive-ledger = { path = "../ledger" }
+skyarchive-scan = { path = "../scan" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"

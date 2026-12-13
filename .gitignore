@@ -1,0 +1,9 @@
+/target
+
+# 夹具要提交：它是回归基线，是「标准答案」。
+# 注意里面含绝对路径，换机器重跑 scripts/strace_fixtures.sh 会重新生成。
+# 只有在「输出与之前不一致」时才该 diff 夹具，那正是我们想要的信号。
+
+# 交叉编译产物（35MB 的 exe 不进 git，用 scripts/build-windows.sh 重新生成）
+/dist/*.zip
+/dist/windows/*.exe

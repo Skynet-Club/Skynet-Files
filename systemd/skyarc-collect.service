@@ -1,0 +1,46 @@
+[Unit]
+Description=天网档案 · 记账采集（谁在什么时候碰了哪个文件）
+Documentation=file://%h/skynet-archive/docs/collector.md
+# 不写 After=network：记账不依赖网络，也不该等网络就绪
+After=default.target
+
+[Service]
+Type=simple
+
+# 二进制需要 cap_sys_admin（fanotify 的 FAN_MARK_MOUNT）。
+# 这个能力通过 setcap 挂在**文件**上，不是这个单元给的——
+# 单元里写 AmbientCapabilities 对普通用户不起作用（用户没有该能力可继承）。
+# 安装脚本会做：sudo setcap cap_sys_admin+ep ~/.local/bin/skyarc-collect
+ExecStart=%h/.local/bin/skyarc-collect / --ledger %h/.local/share/skynet-archive --paths %h/文档:%h/项目:%h/下载:%h/桌面:%h/.hermes
+
+# 挂了就重起。记账断了没人会发现，除了这条。
+Restart=always
+RestartSec=5
+
+# 收尾给 10 秒：SIGTERM 之后采集器要写完手上那一批。
+# 硬断会让哈希链少一截，而「链为什么少一截」事后分不清是死机还是有人动过。
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+# 记账器只读文件系统、只写自己的账本，不需要更多
+#
+# **这里不能写 NoNewPrivileges=yes。**
+# 它会让 setcap 挂在二进制上的 file capability 直接失效——
+# 内核会忽略文件能力，于是 fanotify_init 报「需要 CAP_SYS_ADMIN」，
+# 服务反复重启，日志里全是同一句。
+# 「最小权限」和「用文件能力提权」是互斥的两件事，只能选一个；
+# 这里必须选后者，因为 fanotify 绕不开 CAP_SYS_ADMIN。
+ProtectHome=no
+PrivateTmp=yes
+
+# 这里也**不能**写 CapabilityBoundingSet / AmbientCapabilities。
+# user manager 自己就没有 CAP_SYS_ADMIN，它没法把没有的能力传给子进程，
+# 结果是 exec 阶段就失败：status=218/CAPABILITIES,
+# "Failed at step CAPABILITIES spawning: Operation not permitted"。
+#
+# 所以整条路只有一条：setcap 挂在二进制上，内核在 execve 时把它给进程。
+# 单元里凡是碰 capability 的指令（NoNewPrivileges / CapabilityBoundingSet /
+# AmbientCapabilities）都会把这条路弄断——三种断法各不一样，报错也都不同。
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,47 @@
+125603 execve("/home/skynet/skynet-archive/target/debug/skyarchive-traps", ["/home/skynet/skynet-archive/targ"..., "soft", "/home/skynet/skynet-archive/targ"...], 0x7ffd827b0f28 /* 109 vars */) = 0
+125603 mmap(NULL, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x703dd1408000
+125603 access("/etc/ld.so.preload", R_OK) = -1 ENOENT (没有那个文件或目录)
+125603 openat(AT_FDCWD</home/skynet/skynet-archive>, "/etc/ld.so.cache", O_RDONLY|O_CLOEXEC) = 3</etc/ld.so.cache>
+125603 mmap(NULL, 72735, PROT_READ, MAP_PRIVATE, 3</etc/ld.so.cache>, 0) = 0x703dd13f6000
+125603 openat(AT_FDCWD</home/skynet/skynet-archive>, "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>
+125603 read(3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, "\177ELF\2\1\1\0\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0\0\0\0\0\0\0\0\0"..., 832) = 832
+125603 mmap(NULL, 185256, PROT_READ, MAP_PRIVATE|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, 0) = 0x703dd13c8000
+125603 mmap(0x703dd13cc000, 147456, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, 0x4000) = 0x703dd13cc000
+125603 mmap(0x703dd13f0000, 16384, PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, 0x28000) = 0x703dd13f0000
+125603 mmap(0x703dd13f4000, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, 0x2c000) = 0x703dd13f4000
+125603 openat(AT_FDCWD</home/skynet/skynet-archive>, "/usr/lib/x86_64-linux-gnu/libc.so.6", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libc.so.6>
+125603 read(3</usr/lib/x86_64-linux-gnu/libc.so.6>, "\177ELF\2\1\1\3\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0 \250\2\0\0\0\0\0"..., 832) = 832
+125603 pread64(3</usr/lib/x86_64-linux-gnu/libc.so.6>, "\6\0\0\0\4\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0"..., 840, 64) = 840
+125603 pread64(3</usr/lib/x86_64-linux-gnu/libc.so.6>, "\6\0\0\0\4\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0"..., 840, 64) = 840
+125603 mmap(NULL, 2231696, PROT_READ, MAP_PRIVATE|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libc.so.6>, 0) = 0x703dd1000000
+125603 mmap(0x703dd1028000, 1671168, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libc.so.6>, 0x28000) = 0x703dd1028000
+125603 mmap(0x703dd11c0000, 319488, PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libc.so.6>, 0x1c0000) = 0x703dd11c0000
+125603 mmap(0x703dd120e000, 24576, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libc.so.6>, 0x20e000) = 0x703dd120e000
+125603 mmap(0x703dd1214000, 52624, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_ANONYMOUS, -1, 0) = 0x703dd1214000
+125603 mmap(NULL, 12288, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x703dd13c5000
+125603 openat(AT_FDCWD</home/skynet/skynet-archive>, "/proc/self/maps", O_RDONLY|O_CLOEXEC) = 3</proc/125603/maps>
+125603 read(3</proc/125603/maps>, "558f31e7b000-558f31e97000 r--p 0"..., 1024) = 1024
+125603 read(3</proc/125603/maps>, "x-gnu/libc.so.6\n703dd1212000-703"..., 1024) = 1024
+125603 read(3</proc/125603/maps>, "12000 r-xp 00000000 00:00 0     "..., 1024) = 874
+125603 mmap(NULL, 12288, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK, -1, 0) = 0x703dd1405000
+125603 mkdir("/home/skynet/skynet-archive/target/fixture-work", 0777) = -1 EEXIST (文件已存在)
+125603 statx(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFDIR|0775, stx_size=4096, ...}) = 0
+125603 statx(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-soft", AT_STATX_SYNC_AS_STAT|AT_SYMLINK_NOFOLLOW, STATX_ALL, 0x7fff77090d20) = -1 ENOENT (没有那个文件或目录)
+125603 mkdir("/home/skynet/skynet-archive/target/fixture-work/trap-soft", 0777) = 0
+125603 openat(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-soft/target.txt", O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0666) = 3</home/skynet/skynet-archive/target/fixture-work/trap-soft/target.txt>
+125603 write(3</home/skynet/skynet-archive/target/fixture-work/trap-soft/target.txt>, "sym linked\n", 11) = 11
+125603 readlink("/home", 0x7fff77090320, 1023) = -1 EINVAL (无效的参数)
+125603 readlink("/home/skynet", 0x7fff77090320, 1023) = -1 EINVAL (无效的参数)
+125603 readlink("/home/skynet/skynet-archive", 0x7fff77090320, 1023) = -1 EINVAL (无效的参数)
+125603 readlink("/home/skynet/skynet-archive/target", 0x7fff77090320, 1023) = -1 EINVAL (无效的参数)
+125603 readlink("/home/skynet/skynet-archive/target/fixture-work", 0x7fff77090320, 1023) = -1 EINVAL (无效的参数)
+125603 readlink("/home/skynet/skynet-archive/target/fixture-work/trap-soft", 0x7fff77090320, 1023) = -1 EINVAL (无效的参数)
+125603 readlink("/home/skynet/skynet-archive/target/fixture-work/trap-soft/target.txt", 0x7fff77090320, 1023) = -1 EINVAL (无效的参数)
+125603 symlink("/home/skynet/skynet-archive/target/fixture-work/trap-soft/target.txt", "/home/skynet/skynet-archive/target/fixture-work/trap-soft/symlink.txt") = 0
+125603 openat(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-soft/symlink.txt", O_RDONLY|O_CLOEXEC) = 3</home/skynet/skynet-archive/target/fixture-work/trap-soft/target.txt>
+125603 statx(3</home/skynet/skynet-archive/target/fixture-work/trap-soft/target.txt>, "", AT_STATX_SYNC_AS_STAT|AT_EMPTY_PATH, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=11, ...}) = 0
+125603 read(3</home/skynet/skynet-archive/target/fixture-work/trap-soft/target.txt>, "sym linked\n", 32) = 11
+125603 read(3</home/skynet/skynet-archive/target/fixture-work/trap-soft/target.txt>, "", 32) = 0
+125603 statx(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-soft/target.txt", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=11, ...}) = 0
+125603 statx(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-soft/symlink.txt", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=11, ...}) = 0
+125603 write(1</dev/null>, "EXPECT soft link_path=/home/skyn"..., 158) = 158

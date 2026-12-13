@@ -1,0 +1,38 @@
+125579 execve("/home/skynet/skynet-archive/target/debug/skyarchive-traps", ["/home/skynet/skynet-archive/targ"..., "nested", "/home/skynet/skynet-archive/targ"...], 0x7fffd6790928 /* 109 vars */) = 0
+125579 mmap(NULL, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x718c8b23f000
+125579 access("/etc/ld.so.preload", R_OK) = -1 ENOENT (没有那个文件或目录)
+125579 openat(AT_FDCWD</home/skynet/skynet-archive>, "/etc/ld.so.cache", O_RDONLY|O_CLOEXEC) = 3</etc/ld.so.cache>
+125579 mmap(NULL, 72735, PROT_READ, MAP_PRIVATE, 3</etc/ld.so.cache>, 0) = 0x718c8b22d000
+125579 openat(AT_FDCWD</home/skynet/skynet-archive>, "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>
+125579 read(3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, "\177ELF\2\1\1\0\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0\0\0\0\0\0\0\0\0"..., 832) = 832
+125579 mmap(NULL, 185256, PROT_READ, MAP_PRIVATE|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, 0) = 0x718c8b1ff000
+125579 mmap(0x718c8b203000, 147456, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, 0x4000) = 0x718c8b203000
+125579 mmap(0x718c8b227000, 16384, PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, 0x28000) = 0x718c8b227000
+125579 mmap(0x718c8b22b000, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, 0x2c000) = 0x718c8b22b000
+125579 openat(AT_FDCWD</home/skynet/skynet-archive>, "/usr/lib/x86_64-linux-gnu/libc.so.6", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libc.so.6>
+125579 read(3</usr/lib/x86_64-linux-gnu/libc.so.6>, "\177ELF\2\1\1\3\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0 \250\2\0\0\0\0\0"..., 832) = 832
+125579 pread64(3</usr/lib/x86_64-linux-gnu/libc.so.6>, "\6\0\0\0\4\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0"..., 840, 64) = 840
+125579 pread64(3</usr/lib/x86_64-linux-gnu/libc.so.6>, "\6\0\0\0\4\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0"..., 840, 64) = 840
+125579 mmap(NULL, 2231696, PROT_READ, MAP_PRIVATE|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libc.so.6>, 0) = 0x718c8ae00000
+125579 mmap(0x718c8ae28000, 1671168, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libc.so.6>, 0x28000) = 0x718c8ae28000
+125579 mmap(0x718c8afc0000, 319488, PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libc.so.6>, 0x1c0000) = 0x718c8afc0000
+125579 mmap(0x718c8b00e000, 24576, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libc.so.6>, 0x20e000) = 0x718c8b00e000
+125579 mmap(0x718c8b014000, 52624, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_ANONYMOUS, -1, 0) = 0x718c8b014000
+125579 mmap(NULL, 12288, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x718c8b1fc000
+125579 openat(AT_FDCWD</home/skynet/skynet-archive>, "/proc/self/maps", O_RDONLY|O_CLOEXEC) = 3</proc/125579/maps>
+125579 read(3</proc/125579/maps>, "6420e7afd000-6420e7b19000 r--p 0"..., 1024) = 1024
+125579 read(3</proc/125579/maps>, "x-gnu/libc.so.6\n718c8b012000-718"..., 1024) = 1024
+125579 read(3</proc/125579/maps>, "49000 r-xp 00000000 00:00 0     "..., 1024) = 874
+125579 mmap(NULL, 12288, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK, -1, 0) = 0x718c8b23c000
+125579 mkdir("/home/skynet/skynet-archive/target/fixture-work", 0777) = -1 EEXIST (文件已存在)
+125579 statx(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFDIR|0775, stx_size=4096, ...}) = 0
+125579 statx(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-nested", AT_STATX_SYNC_AS_STAT|AT_SYMLINK_NOFOLLOW, STATX_ALL, 0x7fff45dc6890) = -1 ENOENT (没有那个文件或目录)
+125579 mkdir("/home/skynet/skynet-archive/target/fixture-work/trap-nested", 0777) = 0
+125579 openat(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-nested/ns.txt", O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0666) = 3</home/skynet/skynet-archive/target/fixture-work/trap-nested/ns.txt>
+125579 write(3</home/skynet/skynet-archive/target/fixture-work/trap-nested/ns.txt>, "read from another namespace\n", 28) = 28
+125579 openat(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-nested/ns.txt", O_RDONLY|O_CLOEXEC) = 3</home/skynet/skynet-archive/target/fixture-work/trap-nested/ns.txt>
+125579 statx(3</home/skynet/skynet-archive/target/fixture-work/trap-nested/ns.txt>, "", AT_STATX_SYNC_AS_STAT|AT_EMPTY_PATH, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=28, ...}) = 0
+125579 read(3</home/skynet/skynet-archive/target/fixture-work/trap-nested/ns.txt>, "read from another namespace\n", 32) = 28
+125579 read(3</home/skynet/skynet-archive/target/fixture-work/trap-nested/ns.txt>, "", 32) = 0
+125579 statx(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-nested/ns.txt", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=28, ...}) = 0
+125579 write(1</dev/null>, "EXPECT nested read_bytes=28 uid_"..., 91) = 91

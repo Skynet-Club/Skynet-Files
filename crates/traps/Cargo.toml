@@ -1,0 +1,14 @@
+[package]
+name = "skyarchive-traps"
+description = "陷阱测试集：一组行为已知的程序，用来否定采集器的完整性"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "skyarchive-traps"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true

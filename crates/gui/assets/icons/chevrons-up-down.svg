@@ -1,0 +1,27 @@
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="24"
+  height="24"
+  viewBox="0 0 24 24"
+  fill="none"
+  stroke="currentColor"
+  stroke-width="2"
+  stroke-linecap="round"
+  stroke-linejoin="round"
+>
+  <!--
+    双向箭头（Lucide chevrons-up-down 的加宽版）。
+
+    原版路径 m7 15 5 5 5-5 / m7 9 5-5 5 5 只占 24 框里的 10×(4..20)，
+    并排时比 layout-grid（18×18）小一圈。这里拉到 20×20：
+    上下尖在 2 和 22，正好留一个描边宽的余量，描边不会被裁。
+
+    改图形而不是改控件尺寸：控件已经是 24，图标框 18，再大就撑出控件；
+    而 chevron 类图标天生不占满框，只有把路径本身拉宽，
+    「视觉大小」才真的跟得上旁边的方块图标。
+  -->
+  <!-- 端点取 3..21：stroke-width 2 每侧外扩 1，含描边的包围盒正好 2..22 = 20，
+       和 layout-grid 的 20×20 一致。取 2..22 会变成 22，比旁边大 2px。 -->
+  <path d="M3 8 L12 3 L21 8" />
+  <path d="M3 16 L12 21 L21 16" />
+</svg>

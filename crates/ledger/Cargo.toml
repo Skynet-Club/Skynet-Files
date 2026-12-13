@@ -1,0 +1,16 @@
+[package]
+name = "skyarchive-ledger"
+description = "天网档案的账本：append-only + 哈希链 + 校验"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+skyarchive = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+# 旧卷按天压成 .zst。实测 425 MB → 42 MB（10 倍），0.2 秒。
+# 不引 tar/gz：只压单个文件，zstd 的库 API 就够，也不需要外部命令。
+zstd = "0.13"

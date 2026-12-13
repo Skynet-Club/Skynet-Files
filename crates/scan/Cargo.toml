@@ -1,0 +1,13 @@
+[package]
+name = "skyarchive-scan"
+description = "按内容找文件：副本、旧稿、AI 留下的垃圾"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+skyarchive = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"

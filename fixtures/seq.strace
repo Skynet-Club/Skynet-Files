@@ -1,0 +1,46 @@
+125518 execve("/home/skynet/skynet-archive/target/debug/skyarchive-traps", ["/home/skynet/skynet-archive/targ"..., "seq", "/home/skynet/skynet-archive/targ"...], 0x7ffca627d0f8 /* 109 vars */) = 0
+125518 mmap(NULL, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x7c1d56664000
+125518 access("/etc/ld.so.preload", R_OK) = -1 ENOENT (没有那个文件或目录)
+125518 openat(AT_FDCWD</home/skynet/skynet-archive>, "/etc/ld.so.cache", O_RDONLY|O_CLOEXEC) = 3</etc/ld.so.cache>
+125518 mmap(NULL, 72735, PROT_READ, MAP_PRIVATE, 3</etc/ld.so.cache>, 0) = 0x7c1d56652000
+125518 openat(AT_FDCWD</home/skynet/skynet-archive>, "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>
+125518 read(3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, "\177ELF\2\1\1\0\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0\0\0\0\0\0\0\0\0"..., 832) = 832
+125518 mmap(NULL, 185256, PROT_READ, MAP_PRIVATE|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, 0) = 0x7c1d56624000
+125518 mmap(0x7c1d56628000, 147456, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, 0x4000) = 0x7c1d56628000
+125518 mmap(0x7c1d5664c000, 16384, PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, 0x28000) = 0x7c1d5664c000
+125518 mmap(0x7c1d56650000, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, 0x2c000) = 0x7c1d56650000
+125518 openat(AT_FDCWD</home/skynet/skynet-archive>, "/usr/lib/x86_64-linux-gnu/libc.so.6", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libc.so.6>
+125518 read(3</usr/lib/x86_64-linux-gnu/libc.so.6>, "\177ELF\2\1\1\3\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0 \250\2\0\0\0\0\0"..., 832) = 832
+125518 pread64(3</usr/lib/x86_64-linux-gnu/libc.so.6>, "\6\0\0\0\4\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0"..., 840, 64) = 840
+125518 pread64(3</usr/lib/x86_64-linux-gnu/libc.so.6>, "\6\0\0\0\4\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0"..., 840, 64) = 840
+125518 mmap(NULL, 2231696, PROT_READ, MAP_PRIVATE|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libc.so.6>, 0) = 0x7c1d56400000
+125518 mmap(0x7c1d56428000, 1671168, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libc.so.6>, 0x28000) = 0x7c1d56428000
+125518 mmap(0x7c1d565c0000, 319488, PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libc.so.6>, 0x1c0000) = 0x7c1d565c0000
+125518 mmap(0x7c1d5660e000, 24576, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libc.so.6>, 0x20e000) = 0x7c1d5660e000
+125518 mmap(0x7c1d56614000, 52624, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_ANONYMOUS, -1, 0) = 0x7c1d56614000
+125518 mmap(NULL, 12288, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x7c1d56621000
+125518 openat(AT_FDCWD</home/skynet/skynet-archive>, "/proc/self/maps", O_RDONLY|O_CLOEXEC) = 3</proc/125518/maps>
+125518 read(3</proc/125518/maps>, "59896393c000-598963958000 r--p 0"..., 1024) = 1024
+125518 read(3</proc/125518/maps>, "x-gnu/libc.so.6\n7c1d56612000-7c1"..., 1024) = 1024
+125518 read(3</proc/125518/maps>, "    [vdso]\n7c1d5666e000-7c1d5666"..., 1024) = 825
+125518 mmap(NULL, 12288, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK, -1, 0) = 0x7c1d56661000
+125518 mkdir("/home/skynet/skynet-archive/target/fixture-work", 0777) = -1 EEXIST (文件已存在)
+125518 statx(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFDIR|0775, stx_size=4096, ...}) = 0
+125518 statx(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-seq", AT_STATX_SYNC_AS_STAT|AT_SYMLINK_NOFOLLOW, STATX_ALL, 0x7fff1ff2f790) = -1 ENOENT (没有那个文件或目录)
+125518 mkdir("/home/skynet/skynet-archive/target/fixture-work/trap-seq", 0777) = 0
+125518 openat(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt", O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0666) = 3</home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt>
+125518 write(3</home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt>, "1234567890\n", 11) = 11
+125518 openat(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt", O_RDONLY|O_CLOEXEC) = 3</home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt>
+125518 statx(3</home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt>, "", AT_STATX_SYNC_AS_STAT|AT_EMPTY_PATH, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=11, ...}) = 0
+125518 read(3</home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt>, "1234567890\n", 32) = 11
+125518 read(3</home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt>, "", 32) = 0
+125518 openat(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt", O_RDONLY|O_CLOEXEC) = 3</home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt>
+125518 statx(3</home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt>, "", AT_STATX_SYNC_AS_STAT|AT_EMPTY_PATH, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=11, ...}) = 0
+125518 read(3</home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt>, "1234567890\n", 32) = 11
+125518 read(3</home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt>, "", 32) = 0
+125518 openat(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt", O_RDONLY|O_CLOEXEC) = 3</home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt>
+125518 statx(3</home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt>, "", AT_STATX_SYNC_AS_STAT|AT_EMPTY_PATH, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=11, ...}) = 0
+125518 read(3</home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt>, "1234567890\n", 32) = 11
+125518 read(3</home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt>, "", 32) = 0
+125518 statx(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-seq/payload.txt", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFREG|0664, stx_size=11, ...}) = 0
+125518 write(1</dev/null>, "EXPECT seq fs_reads=3 open>=3 fi"..., 126) = 126

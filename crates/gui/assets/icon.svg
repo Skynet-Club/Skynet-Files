@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 238.554 238.554">
+  <defs>
+    <style>
+      .cls-1{fill:none}
+      .cls-2{fill:#000000}
+      .cls-3{fill:#1a1a1a}
+      .cls-4{fill:#ca233e}
+      .cls-5{fill:#ef727c}
+    </style>
+  </defs>
+  <title>Asset 9</title>
+  <g id="Asset_9" data-name="Asset 9">
+    <g>
+      <path d="M0 0 L238.554 0 L238.554 238.554 L0 238.554 Z" class="cls-1"/>
+      <g>
+        <g>
+          <path d="M188.75 119.277 L216.215 109.278 L119.277 82.123 Z" class="cls-2"/>
+          <path d="M57.221 123.219 L35.604 126.516 L119.277 148.092 Z" class="cls-3"/>
+          <path d="M119.277 15.759 L119.277 15.759 L119.277 15.759 L119.277 81.962 L119.277 148.092 L22.037 109.117 L22.037 50.434 Z M35.604 180.902 L35.604 126.516 L119.277 148.092 L119.277 221.548 Z" class="cls-4"/>
+          <path d="M118.975 15.759 L118.975 15.759 L118.975 15.759 L118.975 81.962 L118.975 81.962 L216.215 109.117 L216.215 50.434 Z M202.647 180.902 L202.647 126.516 L118.975 81.962 L118.975 221.548 Z" class="cls-5"/>
+        </g>
+      </g>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,48 @@
+[package]
+name = "skynet-archive"
+description = "天网档案 — 这台机器上的文件被谁动过"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "skynet-archive"
+path = "src/main.rs"
+
+[dependencies]
+skyarchive = { path = "../core" }
+skyarchive-ledger = { path = "../ledger" }
+eframe = "0.36"
+egui = "0.36"
+serde_json.workspace = true
+# 和账本用同一个哈希算法：搬运校验和账本记录能对得上，不用另造一套
+sha2 = "0.10"
+# 内嵌终端：pty + ANSI 状态机。不引 alacritty_terminal 那一整套（太重，我们只要网格）。
+portable-pty = "0.9"
+vt100 = "0.15"
+# 缩略图：只解常见图片格式。不引 webp 之外的东西，也不要 image 的全部特化。
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+# 自截图（QA 旋钮）：这台机器的 XWayland 下外部抓屏是黑的，只能程序自己截
+png = "0.17"
+resvg = { version = "0.49.0", default-features = false, features = ["raster-images"] }
+usvg = { version = "0.49", default-features = false }
+
+[build-dependencies]
+winresource = "0.1.34"
+
+# Windows 专用：回收站走 IFileOperation（COM），不调 PowerShell。
+# 为什么专门换掉：PowerShell 子进程是国产杀软最敏感的行为特征之一，
+# 「一个文件管理器为什么要起 PowerShell」在它们的模型里等于可疑。
+# 这个 crate 内部用 IFileOperation，行为干净。
+[target.'cfg(windows)'.dependencies]
+trash = "5"
+# 系统托盘。要求「创建它的那个线程上有事件循环」——
+# Windows 是 win32 消息循环，winit 主线程已经有。
+tray-icon = "0.19"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Linux 上托盘的宿主是 GTK 事件循环，和 winit 的主循环不是一回事，
+# 所以单独开一条线程跑 gtk::main()，托盘活在那边。见 src/tray.rs。
+tray-icon = "0.19"
+gtk = "0.18"

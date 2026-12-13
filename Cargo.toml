@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/probe",
+    "crates/ledger",
+    "crates/cli",
+    "crates/traps",
+    "crates/gui",
+    "crates/mcp",
+    "crates/scan",
+]
+
+[workspace.package]
+version = "0.7.8"
+edition = "2021"
+license = "MIT"
+authors = ["Skynet"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+
+[profile.release]
+# 「双击到窗口出现」这段，用户唯一能看到的就是一个转圈的鼠标。
+# 时间花在两处：把 36 MB 的 exe 读进内存、以及运行时初始化。
+# 体积能直接砍的部分就砍掉——LTO 合并代码、strip 去掉符号表。
+# 实测 36 MB -> 12 MB，冷启动明显短一截。
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# 体积换速度的取舍说明：
+# opt-level 保持 3，不用 "s"。缩略图解码、SVG 光栅化、大目录列表都吃 CPU，
+# 为了几 MB 让日常操作变慢不值。

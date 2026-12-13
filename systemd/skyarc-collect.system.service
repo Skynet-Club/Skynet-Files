@@ -1,0 +1,60 @@
+[Unit]
+Description=天网档案 · 记录采集（谁在什么时候碰了哪个文件）
+Documentation=file:///home/skynet/skynet-archive/docs/collector.md
+After=local-fs.target
+# 不写 After=network：记录不依赖网络，也不该等网络就绪
+
+[Service]
+Type=simple
+
+# 为什么是 system service 而不是 user service：
+#
+# fanotify_init 要 CAP_SYS_ADMIN。两条路：文件 capability（setcap）或
+# ambient capability。user service 两条都走不通——systemd 的 user manager
+# 自己跑在用户权限下，它给子进程设的 bounding set 是空的，文件上的
+# cap_sys_admin 会被裁掉，进程起来就报「需要 CAP_SYS_ADMIN」。
+# 手工在终端里跑同一个二进制却成功（普通进程没有那层裁剪）——
+# 这个差别非常难猜，日志里只有一句「需要提权」。
+#
+# 所以由 root 的 system manager 启动，用 AmbientCapabilities 授予，
+# 但进程本身仍是 skynet 用户，账本属主天然正确，界面读得到。
+User=skynet
+Group=skynet
+# CAP_SYS_ADMIN   —— fanotify_init
+# CAP_DAC_READ_SEARCH —— open_by_handle_at
+#
+# 第二个是 FAN_REPORT_FID 模式下反解路径必须的：rename/create/delete 事件
+# 只给一个 file_handle，路径得靠 open_by_handle_at 开出来再 readlink。
+# 少了它，那几个事件会被静默丢弃——账本里看不出任何异常，只是「没记」。
+AmbientCapabilities=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH
+
+# 不写 --paths：让采集器去读 <账本目录>/scope。
+# 命令行参数会**覆盖**那个文件，写在这里等于把「记哪些目录」锁进 /etc，
+# 以后改范围要改 unit + daemon-reload + root 密码——而它是日常偏好，
+# 不是部署配置。界面上的「记录范围」编辑的就是那个 scope 文件。
+ExecStart=/home/skynet/skynet-archive/target/release/skyarc-collect / \
+    --ledger /home/skynet/.local/share/skynet-archive
+
+# 挂了就重起。记录断了没人会发现，除了这条。
+Restart=always
+RestartSec=5
+
+# 收尾给 10 秒：SIGTERM 之后要写完手上那一批。
+# 硬断会让哈希链少一截，而「为什么少一截」事后分不清是死机还是有人动过。
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+# **这里不能加任何 mount namespace 相关的硬化。**
+#
+# 实测：`PrivateTmp=yes` 会让采集器一条事件都收不到——服务显示 running、
+# 日志说「采集开始」，账本却一直不涨。原因是它给服务建了私有的 mount
+# namespace，而 fanotify 的 mark 是按 vfsmount 标识的，挂的是那个
+# namespace 里的视图；真实文件系统的写入不会投递到它上面。
+#
+# 同一个二进制、同样的 --paths，在终端里手工跑就能正常记录——
+# 这个差别在日志里完全看不出来，只有对照实验能发现。
+ProtectHome=no
+
+[Install]
+WantedBy=multi-user.target

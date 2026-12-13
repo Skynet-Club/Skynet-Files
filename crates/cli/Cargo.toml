@@ -1,0 +1,24 @@
+[package]
+name = "skyarc"
+description = "天网档案命令行：能力自检与账本查询"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "skyarc"
+path = "src/main.rs"
+
+[[bin]]
+name = "skyarc-collect"
+path = "src/bin/skyarc-collect.rs"
+
+[dependencies]
+skyarchive = { path = "../core" }
+skyarchive-probe = { path = "../probe" }
+skyarchive-ledger = { path = "../ledger" }
+skyarchive-scan = { path = "../scan" }
+serde_json.workspace = true
+# 采集器要用：signal（干净退出）、localtime（按天分卷）
+libc.workspace = true

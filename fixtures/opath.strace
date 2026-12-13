@@ -1,0 +1,35 @@
+125627 execve("/home/skynet/skynet-archive/target/debug/skyarchive-traps", ["/home/skynet/skynet-archive/targ"..., "opath", "/home/skynet/skynet-archive/targ"...], 0x7ffdd06fb8b8 /* 109 vars */) = 0
+125627 mmap(NULL, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x70055b246000
+125627 access("/etc/ld.so.preload", R_OK) = -1 ENOENT (没有那个文件或目录)
+125627 openat(AT_FDCWD</home/skynet/skynet-archive>, "/etc/ld.so.cache", O_RDONLY|O_CLOEXEC) = 3</etc/ld.so.cache>
+125627 mmap(NULL, 72735, PROT_READ, MAP_PRIVATE, 3</etc/ld.so.cache>, 0) = 0x70055b234000
+125627 openat(AT_FDCWD</home/skynet/skynet-archive>, "/usr/lib/x86_64-linux-gnu/libgcc_s.so.1", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>
+125627 read(3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, "\177ELF\2\1\1\0\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0\0\0\0\0\0\0\0\0"..., 832) = 832
+125627 mmap(NULL, 185256, PROT_READ, MAP_PRIVATE|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, 0) = 0x70055b206000
+125627 mmap(0x70055b20a000, 147456, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, 0x4000) = 0x70055b20a000
+125627 mmap(0x70055b22e000, 16384, PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, 0x28000) = 0x70055b22e000
+125627 mmap(0x70055b232000, 8192, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libgcc_s.so.1>, 0x2c000) = 0x70055b232000
+125627 openat(AT_FDCWD</home/skynet/skynet-archive>, "/usr/lib/x86_64-linux-gnu/libc.so.6", O_RDONLY|O_CLOEXEC) = 3</usr/lib/x86_64-linux-gnu/libc.so.6>
+125627 read(3</usr/lib/x86_64-linux-gnu/libc.so.6>, "\177ELF\2\1\1\3\0\0\0\0\0\0\0\0\3\0>\0\1\0\0\0 \250\2\0\0\0\0\0"..., 832) = 832
+125627 pread64(3</usr/lib/x86_64-linux-gnu/libc.so.6>, "\6\0\0\0\4\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0"..., 840, 64) = 840
+125627 pread64(3</usr/lib/x86_64-linux-gnu/libc.so.6>, "\6\0\0\0\4\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0@\0\0\0\0\0\0\0"..., 840, 64) = 840
+125627 mmap(NULL, 2231696, PROT_READ, MAP_PRIVATE|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libc.so.6>, 0) = 0x70055ae00000
+125627 mmap(0x70055ae28000, 1671168, PROT_READ|PROT_EXEC, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libc.so.6>, 0x28000) = 0x70055ae28000
+125627 mmap(0x70055afc0000, 319488, PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libc.so.6>, 0x1c0000) = 0x70055afc0000
+125627 mmap(0x70055b00e000, 24576, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_DENYWRITE, 3</usr/lib/x86_64-linux-gnu/libc.so.6>, 0x20e000) = 0x70055b00e000
+125627 mmap(0x70055b014000, 52624, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_FIXED|MAP_ANONYMOUS, -1, 0) = 0x70055b014000
+125627 mmap(NULL, 12288, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x70055b203000
+125627 openat(AT_FDCWD</home/skynet/skynet-archive>, "/proc/self/maps", O_RDONLY|O_CLOEXEC) = 3</proc/125627/maps>
+125627 read(3</proc/125627/maps>, "606069e83000-606069e9f000 r--p 0"..., 1024) = 1024
+125627 read(3</proc/125627/maps>, "x-gnu/libc.so.6\n70055b012000-700"..., 1024) = 1024
+125627 read(3</proc/125627/maps>, "50000 r-xp 00000000 00:00 0     "..., 1024) = 874
+125627 mmap(NULL, 12288, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_STACK, -1, 0) = 0x70055b243000
+125627 mkdir("/home/skynet/skynet-archive/target/fixture-work", 0777) = -1 EEXIST (文件已存在)
+125627 statx(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work", AT_STATX_SYNC_AS_STAT, STATX_ALL, {stx_mask=STATX_ALL|STATX_MNT_ID, stx_attributes=0, stx_mode=S_IFDIR|0775, stx_size=4096, ...}) = 0
+125627 statx(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-opath", AT_STATX_SYNC_AS_STAT|AT_SYMLINK_NOFOLLOW, STATX_ALL, 0x7ffe0063ea00) = -1 ENOENT (没有那个文件或目录)
+125627 mkdir("/home/skynet/skynet-archive/target/fixture-work/trap-opath", 0777) = 0
+125627 openat(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-opath/opath.txt", O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0666) = 3</home/skynet/skynet-archive/target/fixture-work/trap-opath/opath.txt>
+125627 write(3</home/skynet/skynet-archive/target/fixture-work/trap-opath/opath.txt>, "O_PATH only\n", 12) = 12
+125627 openat(AT_FDCWD</home/skynet/skynet-archive>, "/home/skynet/skynet-archive/target/fixture-work/trap-opath/opath.txt", O_RDONLY|O_CLOEXEC|O_PATH) = 3</home/skynet/skynet-archive/target/fixture-work/trap-opath/opath.txt>
+125627 read(3</home/skynet/skynet-archive/target/fixture-work/trap-opath/opath.txt>, 0x7ffe0063ebc0, 8) = -1 EBADF (错误的文件描述符)
+125627 write(1</dev/null>, "EXPECT opath opath_open=1 readab"..., 119) = 119

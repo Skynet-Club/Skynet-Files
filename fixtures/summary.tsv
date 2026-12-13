@@ -1,0 +1,11 @@
+陷阱       open   read  write 事件行
+seq             8     11      2       46
+mmap            6      5      2       36
+sendfile        7      5      2       37
+iouring         5      5      2       37
+fork            6      7      2       38
+nested          6      7      2       38
+hard            6      7      2       40
+soft            6      7      2       47
+openonly        6      5      2       34
+opath           6      6      2       35
