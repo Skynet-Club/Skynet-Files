@@ -19,7 +19,7 @@ import subprocess
 import sys
 from datetime import datetime, timedelta
 
-LEDGER_DIR = os.path.expanduser("~/.local/share/skynet-archive")
+LEDGER_DIR = os.path.expanduser("~/.local/share/skynet-files")
 UNIT = "skyarc-collect.service"
 
 

@@ -125,7 +125,7 @@ fn usage() {
            --seconds N       只采 N 秒（自检用）；不给就一直跑\n\
            --open            连「打开/读取」也记（量大约 10 倍，默认只记写入）\n\
          \n\
-         例：sudo skyarc-collect / --ledger /home/me/.local/share/skynet-archive \\\n\
+         例：sudo skyarc-collect / --ledger /home/me/.local/share/skynet-files \\\n\
                --paths /home/me/文档:/home/me/项目"
     );
 }
@@ -285,7 +285,7 @@ fn main() -> std::process::ExitCode {
         libc::signal(libc::SIGINT, h);
     }
 
-    let ledger_dir = ledger_dir.unwrap_or_else(|| PathBuf::from("/var/lib/skynet-archive"));
+    let ledger_dir = ledger_dir.unwrap_or_else(|| PathBuf::from("/var/lib/skynet-files"));
 
     // 白名单来源，优先级从高到低：
     //   1. 命令行 --paths（临时调试用）

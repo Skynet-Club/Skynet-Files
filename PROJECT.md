@@ -1,53 +1,34 @@
-# 天网档案 / Archive
+# 天网·文件管理器 / Skynet Files
 
-- 仓库目录：`skynet-archive`
+- 产品名：天网·文件管理器
+- 英文名：Skynet Files
+- 可执行文件：`skynet-files.exe`
 - 当前版本：0.7.8
-- 当前提交：`dd7d48b`（分支 `main`）
-- 工作树状态：工作树中有未跟踪的旧版本目录/备份，迁移包已排除
-- 迁移包生成日期：2026-12-02
 
 ## 这是什么
 
-记录“这台机器上的文件被谁动过”，并且能被独立复算；双窗格文件管理器、CLI、MCP、账本。
+轻量、快速、键盘优先的双窗格文件管理器。支持单栏/双栏/三栏、Windows 系统图标、
+资源管理器式地址栏、拖拽与多选、撤销、内嵌 PowerShell 终端，以及带进度/速度/ETA 的后台搬运。
 
 ## 技术栈
 
-Rust workspace；crates/core、probe、ledger、cli、traps、gui、mcp、scan；eframe/egui、portable-pty、vt100、SQLite；Windows 已有 trash/tray-icon/winresource 依赖和 app.manifest。
+Rust workspace；GUI 使用 eframe/egui，终端使用 portable-pty + vt100，
+Windows 图标通过 Shell API 获取，搬运引擎位于 `crates/transfer`。
 
 ## 代码入口
 
-- `crates/gui`: 双窗格 GUI、内嵌终端、托盘
-- `crates/ledger`: 文件变更账本
-- `crates/probe` / `crates/scan`: 采集/扫描
-- `crates/cli`: 命令行
-- `crates/mcp`: MCP 接口
-- `scripts/build-windows.sh`、`scripts/install-*`、`systemd/`
-- `fixtures/`: strace/文件操作测试样本
+- `crates/gui`：界面、窗格、地址栏、终端、托盘
+- `crates/transfer`：复制/移动、并发、校验、块克隆
+- `crates/core`：平台时间与基础模型
+- `scripts/build-windows.sh`、`scripts/run-gui.sh`、`scripts/install-desktop.sh`
 
 ## 构建与测试
 
-```bash
-cargo test
-cargo build --release
-./scripts/run-gui.sh
-./scripts/build-windows.sh   # 现有 Windows 构建入口，先验证
+```powershell
+cargo build --release -p skynet-files
+cargo test -p skynet-files
 ```
 
-## 文档索引
+## 产品边界
 
-- `README.md`：产品定位和 v0.0.2 能力
-- `docs/collector.md`：采集器
-- `docs/scan.md`：扫描
-- `docs/manual.md`：使用手册
-- `docs/blindspots.md`：已知盲区
-- `docs/gui-style.md`、`docs/mcp.md`
-- `fixtures/`：真实 strace 样本
-
-## 当前上下文
-
-- `git-history.bundle` 保留完整 git 历史；工作树源码是当前实际状态。
-- 迁移包没有带 `target/`、`dist/`、`.venv/`、运行时数据库/密钥；第一次构建前按 README/MANUAL 生成本地配置。
-- 详细 Windows 风险见同目录 `WINDOWS-MIGRATION.md`；未提交源码见 `WORKTREE*.patch`（如有）。
-
-- `ENVIRONMENT.md`：自动扫描的环境变量清单
-- `.github/workflows/windows-ci.yml`：Windows CI 基线
+不做账本、不做 AI 审计、不做采集器、不做安全拦截、不做沙箱。

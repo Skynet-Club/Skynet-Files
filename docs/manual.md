@@ -1,4 +1,4 @@
-# 天网档案 · 产品手册
+# 天网·文件管理器 · 产品手册
 
 适用版本：v0.7.8
 平台：Linux（完整）、Windows（可用，见第 12 章）
@@ -98,7 +98,7 @@
 ### 4.1 里面有什么
 
 ```
-[应用图标] 天网档案 · Skynet.Club            [—] [□] [✕]
+[应用图标] 天网·文件管理器 · Skynet.Club            [—] [□] [✕]
 ```
 
 ### 4.2 每个控件
@@ -230,7 +230,7 @@ Alt+F4 和任务栏关闭也走同一道关——它们比那颗小叉子快，�
 每一栏顶部一条，显示当前路径，**按路径层级切成几段**：
 
 ```
-home  ›  skynet  ›  项目  ›  skynet-archive
+home  ›  skynet  ›  项目  ›  skynet-files
 ```
 
 - 点任意一级 → 跳到那一级
@@ -408,10 +408,10 @@ Agent：Hermes       账本里明确有 agent 的记录
 
 ```
 ┌──────────────────────────────────────────────┐
-│ 终端 1  /home/skynet/项目/skynet-archive  [⧉] [✕] │  ← 面包屑 + 两窗切换 + 关闭
+│ 终端 1  /home/skynet/项目/skynet-files  [⧉] [✕] │  ← 面包屑 + 两窗切换 + 关闭
 ├──────────────────────────────────────────────┤
 │ $ cargo build                                 │
-│    Compiling skynet-archive v0.7.8            │
+│    Compiling skynet-files v0.7.8            │
 │ ...                                           │
 └──────────────────────────────────────────────┘
 ```
@@ -451,7 +451,7 @@ Agent：Hermes       账本里明确有 agent 的记录
 - 「打开日志」按钮（直接定位到日志文件）
 - 「知道了」按钮
 
-日志在 `term.log`（Linux `~/.local/share/skynet-archive/`，Windows `%LOCALAPPDATA%\skynet-archive\`），只追加不清空。
+日志在 `term.log`（Linux `~/.local/share/skynet-files/`，Windows `%LOCALAPPDATA%\skynet-files\`），只追加不清空。
 
 日志里有整张 shell 候选表（包括不存在的那些）：
 
@@ -707,7 +707,7 @@ CPU     1.7%
 ### 13.5 账本长什么样
 
 ```
-~/.local/share/skynet-archive/ledger-2026-10-27.ndjson
+~/.local/share/skynet-files/ledger-2026-10-27.ndjson
 ```
 
 每行一条记录（NDJSON），实测**单条约 661 字节**，其中 `prev` + `hash` 各 64 个十六进制字符（SHA-256）就是哈希链开销。

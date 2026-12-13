@@ -20,7 +20,7 @@ fn ledger_path(args: &[String]) -> PathBuf {
         i += 1;
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".local/share/skynet-archive/ledger.ndjson")
+    PathBuf::from(home).join(".local/share/skynet-files/ledger.ndjson")
 }
 
 /// 账本目录。和界面、MCP 用同一套约定——三方必须看同一本账。
@@ -44,10 +44,10 @@ pub fn ledger_dir(args: &[String]) -> PathBuf {
         return PathBuf::from(d);
     }
     if let Ok(d) = std::env::var("XDG_DATA_HOME") {
-        return PathBuf::from(d).join("skynet-archive");
+        return PathBuf::from(d).join("skynet-files");
     }
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-    PathBuf::from(home).join(".local/share/skynet-archive")
+    PathBuf::from(home).join(".local/share/skynet-files")
 }
 
 /// 目录里所有分卷，按日期升序。

@@ -17,7 +17,7 @@ import time
 
 N = 100
 D = "/home/skynet/项目/fidtest"
-LEDGER = os.path.expanduser("~/.local/share/skynet-archive")
+LEDGER = os.path.expanduser("~/.local/share/skynet-files")
 VOL = os.path.join(LEDGER, "ledger-%s.ndjson" % time.strftime("%Y-%m-%d"))
 
 

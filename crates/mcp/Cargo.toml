@@ -1,6 +1,6 @@
 [package]
 name = "skyarc-mcp"
-description = "天网档案的 MCP 服务：让 agent 能问「这个文件发生过什么」"
+description = "天网·文件管理器的 MCP 服务：让 agent 能问「这个文件发生过什么」"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

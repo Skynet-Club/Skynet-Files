@@ -71,7 +71,7 @@ agent 造的、30 天以上没碰过：7 个，共 184.2 MB
 --min-similarity   仅 versions，默认 0.5
 --idle-days N      仅 junk，默认 30
 --min-bytes N      仅 junk，默认 1024
---ledger <目录>    账本目录（默认 ~/.local/share/skynet-archive）
+--ledger <目录>    账本目录（默认 ~/.local/share/skynet-files）
 ```
 
 ## 跳过的目录

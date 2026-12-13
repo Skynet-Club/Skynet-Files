@@ -1,6 +1,6 @@
 [Unit]
-Description=天网档案 · 记账采集（谁在什么时候碰了哪个文件）
-Documentation=file://%h/skynet-archive/docs/collector.md
+Description=天网·文件管理器 · 记账采集（谁在什么时候碰了哪个文件）
+Documentation=file://%h/skynet-files/docs/collector.md
 # 不写 After=network：记账不依赖网络，也不该等网络就绪
 After=default.target
 
@@ -11,7 +11,7 @@ Type=simple
 # 这个能力通过 setcap 挂在**文件**上，不是这个单元给的——
 # 单元里写 AmbientCapabilities 对普通用户不起作用（用户没有该能力可继承）。
 # 安装脚本会做：sudo setcap cap_sys_admin+ep ~/.local/bin/skyarc-collect
-ExecStart=%h/.local/bin/skyarc-collect / --ledger %h/.local/share/skynet-archive --paths %h/文档:%h/项目:%h/下载:%h/桌面:%h/.hermes
+ExecStart=%h/.local/bin/skyarc-collect / --ledger %h/.local/share/skynet-files --paths %h/文档:%h/项目:%h/下载:%h/桌面:%h/.hermes
 
 # 挂了就重起。记账断了没人会发现，除了这条。
 Restart=always

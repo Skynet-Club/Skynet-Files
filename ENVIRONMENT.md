@@ -1,4 +1,4 @@
-# skynet-archive — Environment variables
+# skynet-files — Environment variables
 
 自动扫描源码得到的变量清单；不含变量值，也不是完整配置文档。
 Windows 上迁移时逐个确认默认值、路径语义和是否需要改为 `%APPDATA%`/`%LOCALAPPDATA%`。

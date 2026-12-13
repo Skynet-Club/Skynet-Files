@@ -1,6 +1,6 @@
 [package]
 name = "skyarc"
-description = "天网档案命令行：能力自检与账本查询"
+description = "天网·文件管理器命令行：能力自检与账本查询"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

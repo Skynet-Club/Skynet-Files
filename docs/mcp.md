@@ -1,4 +1,4 @@
-# 天网档案 · MCP 服务
+# 天网·文件管理器 · MCP 服务
 
 让 AI agent 能问「这块磁盘上发生过什么」。**只读，一个写操作都没有。**
 
@@ -131,7 +131,7 @@ MCP 走 stdio，一行一条 JSON-RPC。
 **Claude Code**
 
 ```bash
-claude mcp add skynet-archive -- /home/skynet/.local/bin/skyarc-mcp
+claude mcp add skynet-files -- /home/skynet/.local/bin/skyarc-mcp
 ```
 
 **Hermes**
@@ -141,7 +141,7 @@ claude mcp add skynet-archive -- /home/skynet/.local/bin/skyarc-mcp
 ```json
 {
   "mcpServers": {
-    "skynet-archive": {
+    "skynet-files": {
       "command": "/home/skynet/.local/bin/skyarc-mcp",
       "args": []
     }
@@ -165,8 +165,8 @@ printf '%s\n' \
 
 1. `$SKYARC_LEDGER_DIR`（目录，推荐）
 2. `$SKYARC_LEDGER`（旧用法，取它的父目录）
-3. `$XDG_DATA_HOME/skynet-archive`
-4. `~/.local/share/skynet-archive`
+3. `$XDG_DATA_HOME/skynet-files`
+4. `~/.local/share/skynet-files`
 
 里面是 `ledger-YYYY-MM-DD.ndjson`，按天分卷。
 

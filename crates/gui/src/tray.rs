@@ -101,7 +101,7 @@ mod imp {
         let icon = load_icon()?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("天网档案 · 这台机器上的文件，被谁动过")
+            .with_tooltip("天网·文件管理器 · 轻量、快速、键盘优先的双窗格文件管理器")
             .with_icon(icon)
             .build()
             .map_err(|e| format!("建托盘失败：{e}"))?;

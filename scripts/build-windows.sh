@@ -15,10 +15,10 @@ cd "$here"
 
 target="x86_64-pc-windows-gnu"
 out="$here/dist/windows"
-exe="target/$target/release/skynet-archive.exe"
+exe="target/$target/release/skynet-files.exe"
 
 echo "编译 $target …"
-cargo build --release --target "$target" -p skynet-archive
+cargo build --release --target "$target" -p skynet-files
 
 [ -f "$exe" ] || {
     echo "没生成 exe：$exe" >&2
@@ -30,13 +30,13 @@ cp "$exe" "$out/"
 # 说明文档也一起带上，测试的人不用回来问
 [ -f "$here/dist/windows/README-测试版.md" ] && cp "$here/dist/windows/README-测试版.md" "$out/README.md"
 
-zip_name="skynet-archive-windows-v$(grep '^version' Cargo.toml | head -1 | cut -d'"' -f2).zip"
+zip_name="skynet-files-windows-v$(grep '^version' Cargo.toml | head -1 | cut -d'"' -f2).zip"
 rm -f "$here/dist/$zip_name"
 (cd "$out" && zip -q -r "$here/dist/$zip_name" .)
 
 echo
 echo "产物："
 ls -lh "$here/dist/$zip_name" | awk '{print "  " $9 "  " $5}'
-echo "  exe 大小：$(du -h "$out/skynet-archive.exe" | cut -f1)"
+echo "  exe 大小：$(du -h "$out/skynet-files.exe" | cut -f1)"
 echo
-echo "拷到 Windows 上解压，双击 skynet-archive.exe 即可。"
+echo "拷到 Windows 上解压，双击 skynet-files.exe 即可。"

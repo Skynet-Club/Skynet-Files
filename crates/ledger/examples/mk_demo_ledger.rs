@@ -41,7 +41,7 @@ const VSCODE: Who = Who {
 fn main() {
     let out = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "/tmp/skynet-archive-demo.ndjson".to_string());
+        .unwrap_or_else(|| "/tmp/skynet-files-demo.ndjson".to_string());
     let _ = std::fs::remove_file(&out);
     let mut led = Ledger::open(&out).expect("打不开账本");
 
@@ -61,8 +61,8 @@ fn main() {
         (OPENCODE, Action::Write, "/home/skynet/图片/skynet-club-files-logo.svg", 11),
         (OPENCODE, Action::Read, "/home/skynet/图片/skynet-club-files-logo.svg", 12),
         // Claude Code 改了一份已有的代码
-        (CLAUDE, Action::Write, "/home/skynet/skynet-archive/README.md", 30),
-        (CLAUDE, Action::Read, "/home/skynet/skynet-archive/README.md", 31),
+        (CLAUDE, Action::Write, "/home/skynet/skynet-files/README.md", 30),
+        (CLAUDE, Action::Read, "/home/skynet/skynet-files/README.md", 31),
         // 人自己用 VSCode 存的文件——同样要能看出「不是 agent 干的」
         (VSCODE, Action::Create, "/home/skynet/笔记/随手记.md", 60),
         (VSCODE, Action::Write, "/home/skynet/笔记/随手记.md", 61),

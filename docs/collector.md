@@ -1,6 +1,6 @@
 # 记录：谁在什么时候碰了哪个文件
 
-天网档案的本体。没有它，这只是一个多栏文件管理器；有它，才能回答「这个文件是谁改的」。
+天网·文件管理器的本体。没有它，这只是一个多栏文件管理器；有它，才能回答「这个文件是谁改的」。
 
 > 界面里一律叫「记录」。「记账」是内部叫法，不出现在用户能看到的地方。
 
@@ -19,7 +19,7 @@
 ## 装一次，之后免密
 
 ```bash
-skyarc-setup          # = ~/skynet-archive/scripts/install-collect.sh
+skyarc-setup          # = ~/skynet-files/scripts/install-collect.sh
 ```
 
 它装一个 **systemd system service**，开机自启、挂了 5 秒自愈。
@@ -121,7 +121,7 @@ capability bounding set 是空的，`setcap` 挂在文件上的能力会被裁�
 按天分卷，一天一个文件：
 
 ```
-~/.local/share/skynet-archive/
+~/.local/share/skynet-files/
     ledger-2026-10-26.ndjson
     ledger-2026-10-27.ndjson
     state.json        ← 界面状态（布局、目录），不是账本

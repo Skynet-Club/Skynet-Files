@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 启动天网档案界面。
+# 启动天网·文件管理器界面。
 #
 # 存在的理由：从非图形上下文（ssh、systemd、我的工具会话）启动时，
 # DISPLAY 和 WAYLAND_DISPLAY 往往是空的，程序会直接报
@@ -19,11 +19,11 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # 截图验证的和用户实际启动的不是同一个二进制——「你说做好了，我看不到」
 # 查了半天才知道是两个程序。默认值和用户实际入口必须是同一个东西。
 #
-# 需要 debug 就显式给：SKYARC_BIN=target/debug/skynet-archive
-BIN="${SKYARC_BIN:-$ROOT/target/release/skynet-archive}"
+# 需要 debug 就显式给：SKYARC_BIN=target/debug/skynet-files
+BIN="${SKYARC_BIN:-$ROOT/target/release/skynet-files}"
 
 if [ ! -x "$BIN" ]; then
-  echo "还没构建：cd $ROOT && cargo build -p skynet-archive" >&2
+  echo "还没构建：cd $ROOT && cargo build -p skynet-files" >&2
   exit 1
 fi
 

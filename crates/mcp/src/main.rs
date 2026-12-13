@@ -1,4 +1,4 @@
-//! `skyarc-mcp` —— 天网档案的 MCP 服务。
+//! `skyarc-mcp` —— 天网·文件管理器的 MCP 服务。
 //!
 //! 给 agent 用的那一面。**只读**，一个写操作都没有。
 //!
@@ -69,7 +69,7 @@ fn main() {
                     "protocolVersion": PROTOCOL,
                     "capabilities": { "tools": {} },
                     "serverInfo": {
-                        "name": "skynet-archive",
+                        "name": "skynet-files",
                         "version": env!("CARGO_PKG_VERSION")
                     }
                 }
@@ -267,19 +267,19 @@ fn ledger_dir() -> PathBuf {
     #[cfg(windows)]
     {
         if let Ok(d) = std::env::var("LOCALAPPDATA") {
-            return PathBuf::from(d).join("skynet-archive");
+            return PathBuf::from(d).join("skynet-files");
         }
     }
     if let Ok(d) = std::env::var("XDG_DATA_HOME") {
-        return PathBuf::from(d).join("skynet-archive");
+        return PathBuf::from(d).join("skynet-files");
     }
     if let Some(h) = std::env::var("HOME")
         .ok()
         .or_else(|| std::env::var("USERPROFILE").ok())
     {
-        return PathBuf::from(h).join(".local/share/skynet-archive");
+        return PathBuf::from(h).join(".local/share/skynet-files");
     }
-    PathBuf::from("skynet-archive")
+    PathBuf::from("skynet-files")
 }
 
 /// 所有分卷，按日期升序。读不到就是空——「没有账本」不是错误。

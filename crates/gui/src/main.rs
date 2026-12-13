@@ -2,7 +2,7 @@
 // 关掉它才退出程序。release 才加：debug 时留着控制台方便看 eprintln。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! 天网档案 —— 界面。
+//! 天网·文件管理器 —— 界面。
 //!
 //! 风格与天网机库 / 天网哨兵同一套：自绘标题栏 34px（CHROME 底）、工具栏（DOCK 底）、
 //! 定宽列、手画图标与窗口按钮、SEP 细描边、字号 10.5 / 12 / 12.5 / 13.5。
@@ -12,7 +12,7 @@
 //!
 //! ```text
 //! ┌ 标题栏 34 ─────────────────────────────────────────────────┐
-//! │ [图标] 天网档案 · Skynet.Club               —  □  ×        │
+//! │ [图标] 天网·文件管理器 · Skynet.Club               —  □  ×        │
 //! ├ 工具栏 44 ─────────────────────────────────────────────────┤
 //! │ 复制 剪切 粘贴 │ 删除 新建目录 终端 路径 │ 显示: □隐藏 □系统 │
 //! │                □个人 □软件包 □最近                          │
@@ -96,8 +96,56 @@ impl Origin {
 /// 路径只能可靠说明「这是系统/软件包目录」；是不是用户亲手建的，路径答不出来。
 /// 真正可靠要查 dpkg -S / rpm -qf / flatpak 清单，但那要对每个文件起进程，
 /// 一个目录几百个文件就会卡住界面。先用路径规则，把局限写在这里而不是藏着。
+#[cfg(windows)]
+fn classify_windows(path: &Path) -> Origin {
+    let raw = path.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
+    let eq_under = |prefix: &str| {
+        let p = prefix.trim_end_matches('\\').to_ascii_lowercase();
+        raw == p || raw.starts_with(&(p + "\\"))
+    };
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| "C:\\Program Files".into());
+    let pf86 = std::env::var("ProgramFiles(x86)")
+        .unwrap_or_else(|_| "C:\\Program Files (x86)".into());
+    let pd = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".into());
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+
+    let software = [
+        pf.as_str(),
+        pf86.as_str(),
+        &format!("{local}\\Programs"),
+        &format!("{local}\\Microsoft\\WindowsApps"),
+    ];
+    for p in software {
+        if !p.is_empty() && eq_under(p) {
+            return Origin::Software;
+        }
+    }
+    let system = [
+        sys_root.as_str(),
+        pd.as_str(),
+        &format!("{drive}\\$Recycle.Bin"),
+        &format!("{drive}\\System Volume Information"),
+        &format!("{drive}\\Recovery"),
+        &format!("{drive}\\PerfLogs"),
+        &format!("{drive}\\Boot"),
+        &format!("{drive}\\EFI"),
+    ];
+    for p in system {
+        if !p.is_empty() && eq_under(p) {
+            return Origin::System;
+        }
+    }
+    Origin::Personal
+}
+#[allow(unreachable_code)]
 fn classify(path: &Path) -> Origin {
-    // 用 `Path::starts_with` 而不是字符串前缀：后者是字节比较，
+    #[cfg(windows)]
+    {
+        return classify_windows(path);
+    }
+    // 用 Path::starts_with 而不是字符串前缀：后者是字节比较，
     // `/boot` 会匹配上 `/bootlog`，`/var` 会匹配上 `/varnish`。
     // 路径比较必须按组件走。
     //
@@ -629,16 +677,16 @@ fn data_dir() -> PathBuf {
     #[cfg(windows)]
     {
         if let Ok(d) = std::env::var("LOCALAPPDATA") {
-            return PathBuf::from(d).join("skynet-archive");
+            return PathBuf::from(d).join("skynet-files");
         }
     }
     if let Ok(d) = std::env::var("XDG_DATA_HOME") {
-        return PathBuf::from(d).join("skynet-archive");
+        return PathBuf::from(d).join("skynet-files");
     }
     if let Some(h) = std::env::var("HOME").ok().or_else(|| std::env::var("USERPROFILE").ok()) {
-        return PathBuf::from(h).join(".local/share/skynet-archive");
+        return PathBuf::from(h).join(".local/share/skynet-files");
     }
-    PathBuf::from("skynet-archive")
+    PathBuf::from("skynet-files")
 }
 
 impl App {
@@ -1670,6 +1718,20 @@ fn human_size(n: u64) -> String {
     }
 }
 
+fn fmt_eta(secs: f64) -> String {
+    if !secs.is_finite() || secs <= 0.0 {
+        return "—".into();
+    }
+    let s = secs.round() as u64;
+    if s < 60 {
+        format!("{s}s")
+    } else if s < 3600 {
+        format!("{}m{}s", s / 60, s % 60)
+    } else {
+        format!("{}h{}m", s / 3600, (s % 3600) / 60)
+    }
+}
+
 fn human_time(t: Option<std::time::SystemTime>) -> String {
     let Some(t) = t else {
         return "—".into();
@@ -1708,7 +1770,7 @@ fn kind_of(name: &str, is_dir: bool) -> &'static str {
 
 /// 模糊匹配：needle 的字符按顺序出现在 hay 里就算命中（忽略大小写、跳过空格）。
 ///
-/// 为什么不要求连续子串：`skyarc` 要能命中 `skynet-archive`，`arc` 也要。
+/// 为什么不要求连续子串：`skyarc` 要能命中 `skynet-files`，`arc` 也要。
 /// 管文件的人通常只记得几个字母，记不住完整名字。
 fn fuzzy_match(needle: &str, hay: &str) -> bool {
     // 子序列匹配：needle 的字符按顺序出现在 hay 里就算命中。
@@ -2533,11 +2595,22 @@ fn draw_foot(ui: &mut Ui, f: &FootInfo, ppp: f32) -> bool {
             }
             if t.speed > 0.0 && !verifying {
                 sep(ui);
+                let remain = t.bytes_total.saturating_sub(t.bytes_done);
+                let eta = if t.speed > 0.0 {
+                    remain as f64 / t.speed
+                } else {
+                    0.0
+                };
                 ui.label(
-                    RichText::new(format!("{}/s", human_size(t.speed as u64)))
-                        .small()
-                        .monospace()
-                        .color(theme::FAINT),
+                    RichText::new(format!(
+                        "{}/s · 剩 {} · {}",
+                        human_size(t.speed as u64),
+                        human_size(remain),
+                        fmt_eta(eta)
+                    ))
+                    .small()
+                    .monospace()
+                    .color(theme::FAINT),
                 );
             }
 
@@ -2789,7 +2862,7 @@ impl App {
                     ui.add(egui::Image::new((tex.id(), vec2(17.0, 17.0))));
 
                     ui.add_space(6.0);
-                    ui.label(RichText::new("天网档案").size(12.5).color(theme::TEXT));
+                    ui.label(RichText::new("天网·文件管理器").size(12.5).color(theme::TEXT));
 
                     // 域名就是入口：平时和副标题同灰度，悬停提亮、光标变手型。
                     // 不用下划线、不加颜色——涛哥的规矩，状态由控件本身承担。
@@ -5585,13 +5658,28 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
     fn classify_by_path() {
         assert!(matches!(classify(Path::new("/usr/bin/ls")), Origin::Software));
         assert!(matches!(classify(Path::new("/etc/hosts")), Origin::System));
-        // 主目录不猜：账本里没有记录时，界面该说「未记账」而不是写用户名
-        // 主目录算「个人」，但界面只说标签、不说「谁创建」——
-        // 创建者必须来自账本，路径答不出来
         assert!(matches!(classify(Path::new("/home/u/x")), Origin::Personal));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn classify_by_path_windows() {
+        assert!(matches!(
+            classify(Path::new("C:\\Windows\\System32\\notepad.exe")),
+            Origin::System
+        ));
+        assert!(matches!(
+            classify(Path::new("C:\\Program Files\\App\\app.exe")),
+            Origin::Software
+        ));
+        assert!(matches!(
+            classify(Path::new("C:\\Users\\u\\Documents\\x.txt")),
+            Origin::Personal
+        ));
     }
 }
 
@@ -5663,6 +5751,7 @@ fn app_icon_data() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    term::install_panic_hook();
     // 接着上次的窗口大小开。第一次启动才用默认的最小尺寸——
     // 「记住了布局和目录，却没记住窗口多大」是最容易露馅的那种不一致。
     let saved_size = load_state()
@@ -5682,9 +5771,9 @@ fn main() -> eframe::Result<()> {
             // 需要更大自己拉——不要一上来就铺满别人的桌面。
             .with_inner_size([saved_size.x, saved_size.y])
             .with_min_inner_size([980.0, 600.0])
-            .with_title("天网档案 · Skynet.Club")
+            .with_title("天网·文件管理器 · Skynet.Club")
             // 与 .desktop 的 StartupWMClass 一致，Dock 里才归并成同一个应用
-            .with_app_id("skynet-archive")
+            .with_app_id("skynet-files")
             // 自己画标题栏：只有自绘才能把「· Skynet.Club」放进标题行
             .with_decorations(false)
             // 窗口图标：X11 下 WM 用 _NET_WM_ICON 画 Dock/Alt-Tab；
@@ -5694,7 +5783,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "天网档案 · Skynet.Club",
+        "天网·文件管理器 · Skynet.Club",
         opts,
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
     )

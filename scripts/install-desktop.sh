@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 把「天网档案」装进应用菜单 / Dock / 托盘。
+# 把「天网·文件管理器」装进应用菜单 / Dock / 托盘。
 #
 # 为什么必须有这一步：GNOME 的 Dock 和顶栏靠 app_id（Wayland）或 WM_CLASS（X11）
 # 去 ~/.local/share/applications 里找同名 .desktop，再按里面的 Icon= 去 hicolor 里
@@ -7,8 +7,8 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
-app_id="skynet-archive"
-name="天网档案"
+app_id="skynet-files"
+name="天网·文件管理器"
 icon_src="$here/crates/gui/assets/icon.svg"
 apps="$HOME/.local/share/applications"
 icons="$HOME/.local/share/icons/hicolor"
@@ -34,8 +34,8 @@ for s in 16 24 32 48 64 128 256; do
 done
 
 # Exec 优先用 release；没编 release 就退回 debug，别装一个点不开的菜单项
-bin="$here/target/release/skynet-archive"
-[ -x "$bin" ] || bin="$here/target/debug/skynet-archive"
+bin="$here/target/release/skynet-files"
+[ -x "$bin" ] || bin="$here/target/debug/skynet-files"
 [ -x "$bin" ] || {
     echo "还没编译：先在 $here 跑 cargo build --release" >&2
     exit 1
@@ -46,14 +46,14 @@ cat >"$apps/$app_id.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=$name
-Name[en]=Skynet Archive
+Name[en]=Skynet Files
 GenericName=文件管理
-Comment=这台机器上的文件被谁动过：谁读过、谁改过，每一条都能被独立复算。
+Comment=轻量、快速、键盘优先的双窗格文件管理器。
 Exec=$bin
 Icon=$app_id
 Terminal=false
 Categories=System;FileTools;
-Keywords=file;ledger;archive;forensics;文件;账本;档案;天网;skynet;
+Keywords=file;manager;files;文件;文件管理;天网;skynet;
 StartupNotify=true
 StartupWMClass=$app_id
 EOF

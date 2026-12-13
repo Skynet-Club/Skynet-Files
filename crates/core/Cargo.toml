@@ -1,6 +1,6 @@
 [package]
 name = "skyarchive"
-description = "天网档案内核：平台无关的事件模型与盲区表"
+description = "天网·文件管理器内核：平台无关的事件模型与盲区表"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

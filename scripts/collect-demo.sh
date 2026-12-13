@@ -2,7 +2,7 @@
 # 采集器自检：一条命令跑完，不需要你在旁边配合时机。
 #
 # 用法：
-#     cd /home/skynet/skynet-archive
+#     cd /home/skynet/skynet-files
 #     sudo scripts/collect-demo.sh
 #
 # 它做的事：
@@ -50,10 +50,10 @@ say "以 $WHO 的身份制造操作"
 WORK="/home/$WHO/文档"
 sudo -u "$WHO" mkdir -p "$WORK" || die "建不了工作目录 $WORK"
 
-# 账本就写在界面认的那个位置：跑完打开天网档案就能看到记录。
+# 账本就写在界面认的那个位置：跑完打开天网·文件管理器就能看到记录。
 # 采集器以 root 跑，这里写的文件属主是 root——最后要 chown 回去，
 # 否则界面（以 $WHO 身份跑）读不了自己的账本。
-LEDGER="/home/$WHO/.local/share/skynet-archive/ledger.ndjson"
+LEDGER="/home/$WHO/.local/share/skynet-files/ledger.ndjson"
 LEDGER_DIR="$(dirname "$LEDGER")"
 sudo -u "$WHO" mkdir -p "$LEDGER_DIR" || die "建不了账本目录 $LEDGER_DIR"
 rm -f "$RAW" "$OUT" "$ERR"

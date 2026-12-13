@@ -1,15 +1,12 @@
 [workspace]
 resolver = "2"
+# 轻量版只构建文件管理器本身。
+# 审计/采集相关 crate 仍保留在仓库里，但不参与 release 构建：
+#   crates/probe, crates/ledger, crates/cli, crates/traps, crates/mcp, crates/scan
 members = [
     "crates/core",
-    "crates/probe",
-    "crates/ledger",
-    "crates/cli",
-    "crates/traps",
     "crates/gui",
     "crates/transfer",
-    "crates/mcp",
-    "crates/scan",
 ]
 
 [workspace.package]

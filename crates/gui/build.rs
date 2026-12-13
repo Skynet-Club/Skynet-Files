@@ -22,8 +22,11 @@ fn main() {
     // 没有它，高分屏上界面会被系统拉伸成模糊的，安全软件也会更警惕。
     res.set_manifest_file("assets/app.manifest");
     // 资源管理器「属性 → 详细信息」里显示的东西
-    res.set("ProductName", "天网档案");
-    res.set("FileDescription", "这台机器上的文件，被谁动过");
+    res.set("ProductName", "天网·文件管理器");
+    res.set("CompanyName", "Skynet.Club");
+    res.set("InternalName", "skynet-files");
+    res.set("OriginalFilename", "skynet-files.exe");
+    res.set("FileDescription", "轻量双窗格文件管理器");
     res.set("LegalCopyright", "skynet.club");
     if let Err(e) = res.compile() {
         // 嵌失败要让构建失败，不能悄悄出一个没图标的 exe

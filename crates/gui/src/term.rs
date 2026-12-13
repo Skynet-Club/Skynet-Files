@@ -40,16 +40,36 @@ pub fn log(msg: &str) {
     }
 }
 
+/// 安装 panic 日志钩子。
+///
+/// Windows GUI 子系统没有控制台，panic 默认什么都不留下。把它写进 term.log，
+/// 至少用户还能从界面上的「打开日志」拿到现场。
+pub fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "未知 panic".to_string()
+        };
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "?".into());
+        log(&format!("PANIC {msg} @ {loc}"));
+    }));
+}
 /// 数据目录，和 main.rs 的 data_dir() 同一个语义。
 fn data_dir() -> std::path::PathBuf {
     #[cfg(windows)]
     {
         if let Ok(d) = std::env::var("LOCALAPPDATA") {
-            return std::path::PathBuf::from(d).join("skynet-archive");
+            return std::path::PathBuf::from(d).join("skynet-files");
         }
     }
     if let Ok(d) = std::env::var("HOME") {
-        return std::path::PathBuf::from(d).join(".local/share/skynet-archive");
+        return std::path::PathBuf::from(d).join(".local/share/skynet-files");
     }
     std::path::PathBuf::from(".")
 }

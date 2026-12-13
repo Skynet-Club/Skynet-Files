@@ -9,7 +9,7 @@
 set -euo pipefail
 
 BIN="$HOME/.local/bin/skyarc-collect"
-LEDGER="$HOME/.local/share/skynet-archive"
+LEDGER="$HOME/.local/share/skynet-files"
 UNIT_DIR="$HOME/.config/systemd/user"
 # 必须 readlink -f：这个脚本被软链成 ~/.local/bin/skyarc-setup 来跑，
 # 而 BASH_SOURCE[0] 只给软链本身，dirname 不会跟过去——
