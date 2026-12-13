@@ -37,6 +37,7 @@ winresource = "0.1.34"
 # 这个 crate 内部用 IFileOperation，行为干净。
 [target.'cfg(windows)'.dependencies]
 trash = "5"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # 系统托盘。要求「创建它的那个线程上有事件循环」——
 # Windows 是 win32 消息循环，winit 主线程已经有。

@@ -35,6 +35,7 @@ mod bg;
 mod icons;
 mod platform;
 mod shell_icons;
+mod shell_menu;
 mod svg_icons;
 mod term;
 mod tray;
@@ -459,7 +460,6 @@ struct PermDialog {
     group: String,
 }
 
-/// 右键菜单。
 /// 过滤结果的失效判据：搜索词 + 三个筛选开关。
 /// 任何一样变了，缓存就作废。
 #[derive(Clone, PartialEq)]
@@ -477,11 +477,6 @@ struct VisKey {
 /// 免得为「文件夹菜单」再造一个几乎一样的结构。
 const CTX_BLANK: usize = usize::MAX;
 
-struct CtxMenu {
-    side: usize,
-    idx: usize,
-    pos: Pos2,
-}
 
 struct App {
     /// 固定四个窗格，`layout` 决定显示前几个。
@@ -581,7 +576,6 @@ struct App {
     clip: Clip,
     renaming: Option<Renaming>,
     perm: Option<PermDialog>,
-    ctx: Option<CtxMenu>,
     /// 操作结果提示：文字 + 是否出错 + 出现时刻。几秒后自己消失。
     notice: Option<(String, bool, Instant)>,
     shot_path: Option<String>,
@@ -785,7 +779,6 @@ impl App {
             },
             renaming: None,
             perm: None,
-            ctx: None,
             notice: None,
             shot_path: std::env::var("SKYARC_SCREENSHOT").ok(),
             shot_state: ShotState::Idle,
@@ -908,20 +901,6 @@ impl App {
                 "f6" => app.do_transfer_to_next(transfer::Kind::Move),
                 "f8" => app.do_delete(false),
                 _ => {}
-            }
-        }
-        // 右键菜单也是鼠标活儿：SKYARC_CTX="x,y[,blank]"（第三个参数 blank = 空白处右键）
-        if let Ok(spec) = std::env::var("SKYARC_CTX") {
-            let parts: Vec<&str> = spec.split(',').collect();
-            if parts.len() >= 2 {
-                let x: f32 = parts[0].trim().parse().unwrap_or(200.0);
-                let y: f32 = parts[1].trim().parse().unwrap_or(200.0);
-                let blank = parts.get(2).map(|s| s.trim() == "blank").unwrap_or(false);
-                app.ctx = Some(CtxMenu {
-                    side: 0,
-                    idx: if blank { CTX_BLANK } else { 0 },
-                    pos: pos2(x, y),
-                });
             }
         }
         // 框选是鼠标拖出来的，自截图流程里没人拖：SKYARC_MARQUEE="x1,y1,x2,y2"
@@ -2191,6 +2170,7 @@ impl eframe::App for App {
 
         self.draw_close_confirm(ui.ctx());
 
+
         // 栏数不再固定，出口按 (栏号, 值) 收集，闭包外统一执行
         let mut navs: Vec<(usize, PathBuf)> = Vec::new();
         let mut hists: Vec<(usize, isize)> = Vec::new();
@@ -2490,14 +2470,24 @@ impl eframe::App for App {
                 });
             }
         }
-        if let Some((side, idx, pos)) = ctx_req {
+        if let Some((side, idx, _pos)) = ctx_req {
             self.set_active(side);
-            // 点空白不清当前选择：用户可能是想「在这个文件夹里做点什么」，
-            // 而不是「取消我刚才选的」。系统的文件夹菜单也是这个行为。
             if idx != CTX_BLANK {
                 self.pane(side).cursor = Some(idx);
             }
-            self.ctx = Some(CtxMenu { side, idx, pos });
+            let (paths, background) = {
+                let pane = self.pane_ref(side);
+                if idx == CTX_BLANK {
+                    (vec![pane.cwd.clone()], true)
+                } else {
+                    (pane.targets(), false)
+                }
+            };
+            match shell_menu::show(&paths, background) {
+                Ok(true) => self.load_all(),
+                Ok(false) => {}
+                Err(e) => self.note_err(e),
+            }
         }
 
         if self.frames < 4 && std::env::var("SKYARC_DEBUG_BOOT").is_ok() {
@@ -2510,7 +2500,6 @@ impl eframe::App for App {
         }
         self.persist_maybe();
 
-        self.ctx_menu(ui.ctx());
         self.perm_dialog(ui.ctx());
         self.rename_dialog(ui.ctx());
 
@@ -3739,216 +3728,6 @@ impl App {
         });
     }
 
-    /// 右键菜单：全部操作都在这里，工具栏只放最常用的那几个。
-    fn ctx_menu(&mut self, ctx: &egui::Context) {
-        let Some(m) = self.ctx.take() else { return };
-        // 后面要把 m 放回 self.ctx，所以先把用到的字段取出来，避免 move 之后又读。
-        let (m_side, m_idx, m_pos) = (m.side, m.idx, m.pos);
-        let m = CtxMenu { side: m_side, idx: m_idx, pos: m_pos };
-        let mut action: Option<&'static str> = None;
-        let mut keep = true;
-        // 菜单这一帧实际占的矩形：用来判断「点的是不是外面」
-        let mut menu_rect = egui::Rect::NOTHING;
-
-        egui::Area::new(egui::Id::new("ctxmenu"))
-            .fixed_pos(m.pos)
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                menu_rect = Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_min_width(180.0);
-                    let has_clip = !self.clip.paths.is_empty();
-                    let mut item = |ui: &mut Ui, label: &str, hint: &str, ok: bool| -> bool {
-                        let r = ui.add_enabled(
-                            ok,
-                            egui::Button::new(RichText::new(label).size(11.5)).frame(false),
-                        );
-                        if !hint.is_empty() {
-                            r.clone().on_hover_text(hint);
-                        }
-                        if r.clicked() {
-                            keep = false;
-                            true
-                        } else {
-                            false
-                        }
-                    };
-
-                    // ——— 在空白处右键：这是「在当前这个文件夹上做什么」———
-                    // 项目对齐系统文件管理器的文件夹菜单：新建、粘贴、全选、
-                    // 刷新、显示隐藏项、在这里开终端。不搬「属性」——
-                    // 我们没有文件夹属性面板，摆一个空对话框比不摆更差。
-                    if m_idx == CTX_BLANK {
-                        if item(ui, "新建文件夹", "F7", true) {
-                            action = Some("newdir");
-                        }
-                        if item(ui, "粘贴", "Ctrl+V", has_clip) {
-                            action = Some("paste");
-                        }
-                        ui.separator();
-                        if item(ui, "全选", "Ctrl+A", true) {
-                            action = Some("select_all");
-                        }
-                        if item(ui, "刷新", "Ctrl+R", true) {
-                            action = Some("refresh");
-                        }
-                        let hide_label = if self.filters.show_hidden {
-                            "隐藏隐藏文件  ✓"
-                        } else {
-                            "显示隐藏文件"
-                        };
-                        if item(ui, hide_label, "以 . 开头的文件", true) {
-                            action = Some("toggle_hidden");
-                        }
-                        ui.separator();
-                        if item(ui, "在终端中打开", "F4", true) {
-                            action = Some("iterm");
-                        }
-                        if item(ui, "外部终端", "另开一个窗口", true) {
-                            action = Some("terminal");
-                        }
-                    } else {
-                    if item(ui, "打开", "Enter / 双击", true) {
-                        action = Some("open");
-                    }
-                    if item(ui, "重命名", "F2", true) {
-                        action = Some("rename");
-                    }
-                    ui.separator();
-                    if item(ui, "复制", "Ctrl+C", true) {
-                        action = Some("copy");
-                    }
-                    if item(ui, "剪切", "Ctrl+X", true) {
-                        action = Some("cut");
-                    }
-                    if item(ui, "粘贴到此", "Ctrl+V", has_clip) {
-                        action = Some("paste");
-                    }
-                    ui.separator();
-                    if item(ui, "复制完整路径", "Ctrl+Shift+C", true) {
-                        action = Some("path");
-                    }
-                    if item(
-                        ui,
-                        "复制文件",
-                        "放进剪贴板，可直接粘到微信等应用",
-                        true,
-                    ) {
-                        action = Some("files");
-                    }
-                    if item(ui, "权限…", "chmod", true) {
-                        action = Some("perm");
-                    }
-                    ui.separator();
-                    if item(ui, "内嵌终端", "F4，跟着窗格走", true) {
-                        action = Some("iterm");
-                    }
-                    if item(ui, "外部终端", "另开一个终端窗口", true) {
-                        action = Some("terminal");
-                    }
-                    if item(ui, "管理员终端", "Ctrl+Shift+T（会要 sudo 密码）", true) {
-                        action = Some("sudo_terminal");
-                    }
-                    if item(ui, "新建目录", "F7", true) {
-                        action = Some("newdir");
-                    }
-                    ui.separator();
-                    if item(ui, "移到回收站", "Delete", true) {
-                        action = Some("trash");
-                    }
-                    if item(ui, "永久删除", "Shift+Delete", true) {
-                        action = Some("rm");
-                    }
-                    }
-                })
-                .response
-                .rect;
-            });
-
-        // 左键点在菜单外面 → 关掉。
-        //
-        // 只看**左键**：右键点在别处会重新弹一个菜单（那条路径走 ctx_req），
-        // 不该先关一次；菜单项本身也是左键，但位置落在 menu_rect 里，不会误判。
-        // 之前没有这一条，菜单弹出来就再也点不掉了，只能按 Esc 或者
-        // 选一个菜单项——像个粘住的贴纸。
-        if keep
-            && ctx.input(|i| i.pointer.primary_clicked())
-            && ctx.input(|i| {
-                i.pointer
-                    .interact_pos()
-                    .map(|p| !menu_rect.contains(p))
-                    .unwrap_or(false)
-            })
-        {
-            keep = false;
-        }
-
-        if keep {
-            self.ctx = Some(CtxMenu { side: m_side, idx: m_idx, pos: m_pos });
-        }
-        if let Some(a) = action {
-            self.set_active(m_side);
-            // 空白菜单里没有「针对某个文件」的动作，写 cursor 会越界
-            if m_idx != CTX_BLANK {
-                self.pane(m_side).cursor = Some(m_idx);
-            }
-            match a {
-                "open" => self.do_open(),
-                "rename" => {
-                    if let Some(name) = self
-                        .pane_ref(m_side)
-                        .entries
-                        .get(m_idx)
-                        .map(|e| e.name.clone())
-                    {
-                        self.renaming = Some(Renaming {
-                            side: m_side,
-                            idx: m_idx,
-                            text: name,
-                        });
-                    }
-                }
-                "copy" => self.do_copy(),
-                "cut" => self.do_cut(),
-                "paste" => self.do_paste(),
-                "path" => {
-                    let c = ctx.clone();
-                    self.do_copy_path(&c);
-                }
-                "files" => {
-                    let paths = self.pane_ref(m_side).targets();
-                    let alive: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists()).collect();
-                    match platform::copy_files_to_clipboard(&alive) {
-                        Ok(()) => self.note_ok(clipboard_note(&alive)),
-                        Err(e) => self.note_err(format!("复制到剪贴板失败：{e}")),
-                    }
-                }
-                "perm" => self.open_perm(),
-                "iterm" => self.toggle_term(),
-                "terminal" => self.do_terminal(false),
-                "sudo_terminal" => self.do_terminal(true),
-                "newdir" => self.do_new_dir(),
-                "select_all" => {
-                    // 全选 = 把可见的都标记上，光标留在第一项
-                    let pane = self.pane(m_side);
-                    pane.marks = (0..pane.entries.len()).collect();
-                    if pane.cursor.is_none() && !pane.entries.is_empty() {
-                        pane.cursor = Some(0);
-                    }
-                }
-                "refresh" => {
-                    self.load_all();
-                }
-                "toggle_hidden" => {
-                    self.filters.show_hidden = !self.filters.show_hidden;
-                    self.load_all();
-                }
-                "trash" => self.do_delete(false),
-                "rm" => self.do_delete(true),
-                _ => {}
-            }
-        }
-    }
-
     /// 改名用小窗口，不做行内编辑。
     ///
     /// 行内编辑在 egui 里要自己抢焦点、自己处理「点别处算不算取消」，
@@ -4094,7 +3873,6 @@ impl App {
         let key = |k: egui::Key| ui.input(|i| i.key_pressed(k));
 
         if key(egui::Key::Escape) {
-            self.ctx = None;
             self.renaming = None;
             return;
         }
