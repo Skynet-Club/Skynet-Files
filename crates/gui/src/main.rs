@@ -655,6 +655,38 @@ fn drives() -> Vec<PathBuf> {
     }
 }
 
+/// 这个目录不仅要存在，还要真的能读。
+///
+/// `Path::is_dir()` 只回答「目录项存在」，ACL 拒绝访问时它仍然返回 true。
+/// 启动恢复如果只看 `is_dir()`，就会先恢复到一个无权读取的目录，再在底栏
+/// 弹「读目录失败 … 拒绝访问」。用户要的是能用的窗口，不是启动即报错。
+fn readable_dir(p: &Path) -> bool {
+    p.is_dir() && std::fs::read_dir(p).is_ok()
+}
+
+/// 新窗体的默认目录。Windows 与资源管理器一致：左 C、右 D；
+/// 没有 D 就退到第一个可用盘。Unix 仍然开在主目录。
+fn default_start(side: usize) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let ds = drives();
+        if !ds.is_empty() {
+            let want = if side % 2 == 0 { 'C' } else { 'D' };
+            if let Some(p) = ds.iter().find(|p| {
+                p.to_string_lossy()
+                    .chars()
+                    .next()
+                    .map(|c| c.eq_ignore_ascii_case(&want))
+                    .unwrap_or(false)
+            }) {
+                return p.clone();
+            }
+            return ds[side % ds.len()].clone();
+        }
+    }
+    home()
+}
+
 /// 界面状态（布局、各栏目录、分割比例、窗口大小）存在账本旁边。
 ///
 /// 和账本分开两个文件：账本是 append-only 的证据链，不许随便改写；
@@ -694,17 +726,19 @@ impl App {
         theme::install(&cc.egui_ctx);
         let start_left = std::env::var("SKYARC_START")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| home());
+            .unwrap_or_else(|_| default_start(0));
         let start_right = std::env::var("SKYARC_START_RIGHT")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| start_left.clone());
+            .unwrap_or_else(|_| default_start(1));
+        let extra_left = default_start(0);
+        let extra_right = default_start(1);
 
         let mut app = Self {
             panes: [
                 Pane::new(start_left, "pane_0"),
                 Pane::new(start_right, "pane_1"),
-                Pane::new(home(), "pane_2"),
-                Pane::new(home(), "pane_3"),
+                Pane::new(extra_left, "pane_2"),
+                Pane::new(extra_right, "pane_3"),
             ],
             layout: PaneLayout::Two,
             active: 0,
@@ -3263,8 +3297,10 @@ impl App {
                 let Some(cwd) = p.get("cwd").and_then(|v| v.as_str()) else {
                     continue;
                 };
+                // 只恢复「存在且可读」的目录。旧状态里可能留着 ACL 拒绝访问的
+                // 主目录；照单全收的话，窗口一出现底栏就是一条红色权限错误。
                 let path = PathBuf::from(cwd);
-                if !path.is_dir() {
+                if !readable_dir(&path) {
                     continue;
                 }
                 let pane = &mut self.panes[i];

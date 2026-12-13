@@ -91,7 +91,15 @@ pub fn scan_dir(side: usize, gen: u64, cwd: PathBuf) -> Msg {
                 });
             }
         }
-        Err(e) => err = Some(format!("读目录失败 {}：{e}", cwd.display())),
+        Err(e) => {
+            // 权限拒绝在 Windows 上很常见：用户点进系统目录、恢复的旧路径
+            // 被 ACL 改过、或者网络盘暂时不可用。底栏是操作反馈区，不是
+            // 错误日志；这种「进不去」不需要每次启动都喊一遍。
+            // 其它错误仍然上报，避免把真正的磁盘故障吞掉。
+            if e.kind() != std::io::ErrorKind::PermissionDenied {
+                err = Some(format!("读目录失败 {}：{e}", cwd.display()));
+            }
+        }
     }
     Msg::Dir(DirScan {
         side,
