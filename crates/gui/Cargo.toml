@@ -12,7 +12,6 @@ path = "src/main.rs"
 
 [dependencies]
 skyarchive = { path = "../core" }
-skyarchive-ledger = { path = "../ledger" }
 skyarchive-transfer = { path = "../transfer" }
 eframe = "0.36"
 egui = "0.36"

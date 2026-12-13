@@ -31,7 +31,6 @@
 //! 4. 所有写操作都要能失败得体面：失败就明说，绝不静默吞掉。
 //! 5. 界面上不出现「账本」「事件」「哈希链」这类内部词。
 
-mod agents;
 mod bg;
 mod icons;
 mod platform;
@@ -43,7 +42,6 @@ mod theme;
 mod thumbs;
 mod transfer;
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -51,8 +49,6 @@ use egui::{
     Align, Color32, CornerRadius, Frame, Layout, Margin, Pos2, RichText, Sense, Stroke, StrokeKind,
     Ui, pos2, vec2,
 };
-use skyarchive::model::Action;
-use skyarchive_ledger::{read_all, verify_full, Body, Record};
 
 use thumbs::{ThumbState, Thumbs};
 
@@ -73,9 +69,6 @@ enum Origin {
     System,
     Personal,
     Software,
-    /// agent 创建的。这一类的判据不是路径，是账本里的创建者——
-    /// 同一个目录下，人存的和 agent 存的要能一眼分开。
-    Ai,
 }
 
 impl Origin {
@@ -84,7 +77,6 @@ impl Origin {
             Origin::System => theme::WARN,
             Origin::Personal => theme::OK,
             Origin::Software => theme::ACCENT,
-            Origin::Ai => theme::AI,
         }
     }
     fn label(self) -> &'static str {
@@ -92,7 +84,6 @@ impl Origin {
             Origin::System => "系统",
             Origin::Personal => "个人",
             Origin::Software => "软件包",
-            Origin::Ai => "AI",
         }
     }
 }
@@ -102,9 +93,7 @@ impl Origin {
 /// 启发式，不是真相：/opt 下既可能是包管理器装的，也可能是你手动解压的。
 ///
 /// **主目录一律不猜**。以前这里对 `/home/*` 返回「个人」，界面就把用户名写上——
-/// 于是 agent 建的文件也顶着用户的名字。而账本里根本没有这些文件的记录，
-/// 我们其实什么都不知道。路径能可靠说明的只有「这是系统/软件包目录」，
-/// 一个文件是不是用户亲手建的，路径永远答不出来。
+/// 路径只能可靠说明「这是系统/软件包目录」；是不是用户亲手建的，路径答不出来。
 /// 真正可靠要查 dpkg -S / rpm -qf / flatpak 清单，但那要对每个文件起进程，
 /// 一个目录几百个文件就会卡住界面。先用路径规则，把局限写在这里而不是藏着。
 fn classify(path: &Path) -> Origin {
@@ -148,9 +137,6 @@ fn classify(path: &Path) -> Origin {
     //
     // 「个人」这个标签说的是「它在一个个人目录里」，是路径能支撑的事实；
     // 「谁创建的」路径答不出来，那是账本的问题。
-    // 之前这两件事混在一个位置上：来源显示成用户名，于是 agent 建的文件
-    // 也顶着用户的名字——用户看到「skynet」就以为是自己建的了。
-    // 现在来源只说「个人」，创建者由账本那一行单独说（有记录才说）。
     Origin::Personal
 }
 
@@ -184,20 +170,6 @@ struct Drag {
     from: usize,
 }
 
-/// 一个路径从账本里能读出来的事实。
-///
-/// 只留「能证明的」：次数来自事件条数，创建者来自 Create 事件（没有就退到
-/// 最早那条 Write）。账本里没有的东西一律 None，不拿猜测填。
-#[derive(Default, Clone)]
-struct Facts {
-    touches: usize,
-    /// 已知 agent 的名字（Hermes / OpenCode / …）。认不出是 None——
-    /// 这个字段决定它算不算 AI 文件，所以宁缺勿滥。
-    agent: Option<&'static str>,
-    /// 创建者的显示名：agent 名，或者退而求其次的 exe 文件名（python3 / cp）。
-    creator: Option<String>,
-}
-
 struct Entry {
     path: PathBuf,
     name: String,
@@ -205,17 +177,8 @@ struct Entry {
     is_link: bool,
     size: u64,
     modified: Option<std::time::SystemTime>,
-    /// 记账里这个路径的事件数。0 = 没被碰到过。
-    touches: usize,
     /// 文件类型（按扩展名）。构造目录列表时算一次，不每帧重算。
     kind: icons::FileKind,
-    /// 谁创建的（账本里的话）。认不出就是 None。
-    creator: Option<String>,
-    /// 是被已知 agent 创建的吗——决定它算不算「AI 文件」。
-    by_agent: bool,
-    /// 没有记录，而且修改时间早于账本的第一条记录。
-    /// 这种「不知道」和「记录期间没被碰过」是两件事，界面上要能分开。
-    predates_ledger: bool,
     origin: Origin,
     hidden: bool,
 }
@@ -364,14 +327,13 @@ struct Filters {
     tint_system: bool,
     tint_personal: bool,
     tint_software: bool,
-    tint_ai: bool,
     only_recent: bool,
 }
 
-/// 四种来源着色**默认全开**。
+/// 三种路径来源着色**默认全开**。
 ///
 /// 曾经是 `#[derive(Default)]`（全是 false），于是每次启动文件名一律灰白——
-/// 用户看着一整屏灰文件问「这些明明都是 agent 写的，为什么不是紫色」。
+/// 用户看着一整屏灰文件问「为什么没有颜色」。
 /// 着色是这个产品回答「这文件从哪来」的唯一手段，默认关着等于默认关掉主功能；
 /// 想关的人点一下就是了，想开的人得先知道那里有四个开关。
 ///
@@ -384,7 +346,6 @@ impl Default for Filters {
             tint_system: true,
             tint_personal: true,
             tint_software: true,
-            tint_ai: true,
             only_recent: false,
         }
     }
@@ -392,15 +353,14 @@ impl Default for Filters {
 
 /// 显示几栏。
 ///
-/// 1/2/3/4 = 单栏 / 左右 / 左中右 / 田字（左上左下、右上右下）。
+/// 1/2/3 = 单栏 / 左右 / 左中右。
 /// 窗格本身固定四个，`Layout` 只决定显示前几个、摆在哪儿——
-/// 这样从两栏切到四栏时，已经打开的目录不会丢。
+/// 这样从两栏切到三栏时，已经打开的目录不会丢。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum PaneLayout {
     One,
     Two,
     Three,
-    Four,
 }
 
 impl PaneLayout {
@@ -409,7 +369,6 @@ impl PaneLayout {
             PaneLayout::One => "one",
             PaneLayout::Two => "two",
             PaneLayout::Three => "three",
-            PaneLayout::Four => "four",
         }
     }
 
@@ -418,7 +377,6 @@ impl PaneLayout {
             "one" => PaneLayout::One,
             "two" => PaneLayout::Two,
             "three" => PaneLayout::Three,
-            "four" => PaneLayout::Four,
             _ => return None,
         })
     }
@@ -428,7 +386,6 @@ impl PaneLayout {
             PaneLayout::One => 1,
             PaneLayout::Two => 2,
             PaneLayout::Three => 3,
-            PaneLayout::Four => 4,
         }
     }
 }
@@ -482,7 +439,7 @@ struct App {
     /// 固定四个窗格，`layout` 决定显示前几个。
     ///
     /// 不做「按需创建」：切栏时目录、历史、视图模式都还在原位，
-    /// 从四栏切回两栏再切回来，刚才看的目录不会变成主目录。
+    /// 从三栏切回两栏再切回来，刚才看的目录不会变成主目录。
     panes: [Pane; 4],
     layout: PaneLayout,
     active: usize,
@@ -523,17 +480,10 @@ struct App {
     /// 终端面板这一帧占的矩形。用来在所有 panel 画完之后补顶边那条线。
     term_rect: Option<egui::Rect>,
     thumbs: Thumbs,
-    /// 第一道竖线位置（0.15~0.85）。两栏就是它；三栏是左边那道的右界；田字是左右分界。
+    /// 第一道竖线位置（0.15~0.85）。两栏就是它；三栏是左边那道的右界。
     split: f32,
-    /// 三栏时第二道竖线的位置。两栏/田字用不到。
+    /// 三栏时第二道竖线的位置。
     split2: f32,
-    /// 田字的横线位置——**左右两列各有一条，互不相干**。
-    ///
-    /// 做成一条贯穿的线看着像「田字」，但拖左边那一格的上沿会把右上那格
-    /// 也一起推下去。左边在整理下载目录、右边在对照两个文件时，
-    /// 这两列需要的高度根本不是一回事。
-    hsplit_l: f32,
-    hsplit_r: f32,
     /// 标题栏那个应用图标。第一次画的时候才解码，失败就不画。
     icon_tex: Option<egui::TextureHandle>,
     /// 程序启动时刻。用来挡掉窗口刚出现那几帧的假拖动事件——
@@ -584,37 +534,6 @@ struct App {
     renaming: Option<Renaming>,
     perm: Option<PermDialog>,
     ctx: Option<CtxMenu>,
-    records: Vec<Record>,
-    /// 每个路径的全部「事实」：被碰过几次、谁创建的。
-    facts: HashMap<String, Facts>,
-    ledger_dir: PathBuf,
-    /// 最新一卷的 mtime。界面靠它判断「采集器现在还在不在记账」——
-    /// 比任何自报状态都可靠：进程活着但没写盘，等于没在记。
-    ledger_last_write: Option<std::time::SystemTime>,
-    /// 账本里最早那条记录的时间。
-    ///
-    /// 用来回答一个无法回避的问题：一个文件没有记录，是「没人动过」，
-    /// 还是「记录开始之前就那样了」？前者是线索，后者只是无知。
-    /// 没有这个分界，两者在界面上长得一模一样，用户会以为工具漏了。
-    ledger_start: Option<std::time::SystemTime>,
-    /// 记账面板开着没有。
-    rec_panel: bool,
-    /// 「清空账本」按了一次，等第二次确认。3 秒内不点就自动失效——
-    /// 一个一直举着的扳机比没有扳机更危险。
-    rec_confirm_clear: Option<Instant>,
-    /// 面板是不是「这一帧才打开的」。
-    ///
-    /// 没有这个标记，点开关打开面板的同一帧，「点外面就关」那条逻辑会立刻
-    /// 把它关掉——用户看到的是「点了没反应」。同一个点击既是「打开」又是
-    /// 「点在面板外面」，这两件事必须分开处理。
-    rec_panel_fresh: bool,
-    /// 首次启动的引导只出现一次。用户看过、关掉了，就不再自动弹——
-    /// 每次启动都弹一个「你还没开启记账」，那不是在提醒，是在骚扰。
-    ledger_asked: bool,
-    /// 「记录范围」正在编辑时的草稿。None = 没在编辑。
-    rec_scope_edit: Option<String>,
-    ledger_lines: u64,
-    chain: ChainState,
     /// 操作结果提示：文字 + 是否出错 + 出现时刻。几秒后自己消失。
     notice: Option<(String, bool, Instant)>,
     shot_path: Option<String>,
@@ -629,11 +548,6 @@ enum ShotState {
     Done,
 }
 
-enum ChainState {
-    Ok,
-    Broken(u64, String),
-    Missing,
-}
 
 /// 用户主目录。
 ///
@@ -698,7 +612,7 @@ fn drives() -> Vec<PathBuf> {
 /// 和账本分开两个文件：账本是 append-only 的证据链，不许随便改写；
 /// 这份是可覆盖的偏好设置。混在一起的话，改个窗口大小就得动账本。
 fn state_path() -> PathBuf {
-    ledger_dir().join("state.json")
+    data_dir().join("state.json")
 }
 
 /// 读回来的界面状态。读不到 / 坏了就当没有——不能让一个坏配置文件
@@ -708,39 +622,10 @@ fn load_state() -> Option<serde_json::Value> {
     serde_json::from_str(&s).ok()
 }
 
-/// 账本**目录**。里面是 `ledger-YYYY-MM-DD.ndjson` 一份一天。
+/// 程序数据目录：界面状态、终端日志放这里。
 ///
-/// 为什么不是单个文件：一年下来一个文件会到 1 GB，而每次打开它都要先验
-/// 完整条链才能追加——启动会越来越慢。按天分卷之后，每个文件自己是一条
-/// 独立的链：打开快、删一天不伤别的天、坏一天也只坏一天。
-/// 默认记录范围：用户自己的东西。不记系统目录——那些一秒几百条。
-fn default_scope() -> Vec<String> {
-    let h = home();
-    let mut v = Vec::new();
-    for name in ["文档", "项目", "下载", "桌面", "Documents", "Downloads", "Desktop"] {
-        let p = h.join(name);
-        if p.is_dir() {
-            v.push(p.to_string_lossy().into_owned());
-        }
-    }
-    // 不再默认包含 ~/.hermes。
-    //
-    // 实测：9300 条记录里 99.8% 来自这个目录——agent 自己的 .env、state.db-wal、
-    // install-stamp.json，同一个进程反复 open 同一个文件上千次。
-    // 那是「监控工具在监控自己」：真正的用户文件被淹在噪音里，
-    // 而 .hermes/.env 是存密钥的地方，它的路径还反复被写进账本本身。
-    v
-}
-
-fn ledger_dir() -> PathBuf {
-    if let Ok(p) = std::env::var("SKYARC_LEDGER_DIR") {
-        return PathBuf::from(p);
-    }
-    if let Ok(p) = std::env::var("SKYARC_LEDGER") {
-        // 兼容旧用法：给了文件路径就当它的目录
-        let p = PathBuf::from(p);
-        return p.parent().map(Path::to_path_buf).unwrap_or(p);
-    }
+/// 不再有账本目录。这个路径只存可覆盖的偏好和日志。
+fn data_dir() -> PathBuf {
     #[cfg(windows)]
     {
         if let Ok(d) = std::env::var("LOCALAPPDATA") {
@@ -755,30 +640,6 @@ fn ledger_dir() -> PathBuf {
     }
     PathBuf::from("skynet-archive")
 }
-
-/// 目录里所有分卷，按名字（= 日期）升序。
-fn ledger_volumes(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut v: Vec<PathBuf> = rd
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                // 旧卷按天压成 .ndjson.zst，两样都要认——否则压过的历史
-                // 在界面上等于不存在（查不到半年前的记录，还不报错）。
-                .map(|n| {
-                    n.starts_with("ledger") && (n.ends_with(".ndjson") || n.ends_with(".ndjson.zst"))
-                })
-                .unwrap_or(false)
-        })
-        .collect();
-    v.sort();
-    v
-}
-
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -819,8 +680,6 @@ impl App {
             thumbs: Thumbs::new(),
             split: 0.5,
             split2: 0.66,
-            hsplit_l: 0.5,
-            hsplit_r: 0.5,
             icon_tex: None,
             icons: svg_icons::Icons::new(),
             tx: transfer::Tx::new(),
@@ -845,22 +704,6 @@ impl App {
             renaming: None,
             perm: None,
             ctx: None,
-            records: Vec::new(),
-            facts: HashMap::new(),
-            ledger_dir: ledger_dir(),
-            ledger_last_write: None,
-            ledger_start: None,
-            rec_panel: std::env::var("SKYARC_REC_PANEL").is_ok(),
-            ledger_asked: false,
-            rec_scope_edit: if std::env::var("SKYARC_REC_SCOPE_EDIT").is_ok() {
-                Some(default_scope().join("\n"))
-            } else {
-                None
-            },
-            rec_confirm_clear: None,
-            rec_panel_fresh: false,
-            ledger_lines: 0,
-            chain: ChainState::Missing,
             notice: None,
             shot_path: std::env::var("SKYARC_SCREENSHOT").ok(),
             shot_state: ShotState::Idle,
@@ -897,8 +740,8 @@ impl App {
             }
         }
         let boot = std::time::Instant::now();
-        // 按恢复后的栏数加载：三栏/四栏时只加载前两栏，
-        // 第三第四栏会显示成空的（项数 0），看着像目录读失败了
+        // 按恢复后的栏数加载：三栏时只加载前三栏，
+        // 第三栏会显示成空的（项数 0），看着像目录读失败了
         app.reload();
         if std::env::var("SKYARC_DEBUG_BOOT").is_ok() {
             eprintln!("[boot] 两栏目录 {:?}", boot.elapsed());
@@ -928,7 +771,6 @@ impl App {
                     "system" => app.filters.tint_system = true,
                     "personal" => app.filters.tint_personal = true,
                     "software" => app.filters.tint_software = true,
-                    "ai" => app.filters.tint_ai = true,
                     "recent" => app.filters.only_recent = true,
                     _ => {}
                 }
@@ -1027,12 +869,6 @@ impl App {
                     app.split2 = 2.0 / 3.0;
                     PaneLayout::Three
                 }
-                "4" => {
-                    app.split = 0.5;
-                    app.hsplit_l = 0.5;
-                    app.hsplit_r = 0.5;
-                    PaneLayout::Four
-                }
                 _ => PaneLayout::Two,
             };
             app.reload();
@@ -1053,119 +889,6 @@ impl App {
 
     // ———————————————————————— 载入 ————————————————————————
 
-    fn load_ledger(&mut self) {
-        self.facts.clear();
-        self.records.clear();
-        self.ledger_lines = 0;
-
-        // 按天分卷：一卷一天，逐卷验、逐卷读，全部合并成一份视图。
-        let vols = ledger_volumes(&self.ledger_dir);
-        if vols.is_empty() {
-            self.chain = ChainState::Missing;
-            self.ledger_last_write = None;
-            self.ledger_start = None;
-            return;
-        }
-
-        let mut broken: Option<(u64, String)> = None;
-        let mut lines_total = 0u64;
-        let mut newest_mtime: Option<std::time::SystemTime> = None;
-        let mut earliest_event: Option<i64> = None;
-
-        for v in &vols {
-            // 「最后写入时间」取最新那卷的 mtime——界面靠它判断
-            // 「采集器现在还在不在记账」，比任何自报状态都可靠。
-            if let Ok(md) = std::fs::metadata(v) {
-                if let Ok(t) = md.modified() {
-                    if newest_mtime.map(|n| t > n).unwrap_or(true) {
-                        newest_mtime = Some(t);
-                    }
-                }
-            }
-            // 某一卷坏了不影响别的卷：坏的那卷记下位置，其余照读。
-            // 一整批记录全丢，比「知道某一天坏了」糟糕得多。
-            match verify_full(v) {
-                Ok(rep) => {
-                    lines_total += rep.lines;
-                    if let Some((at, why)) = rep.broken_at {
-                        if broken.is_none() {
-                            broken = Some((at, why));
-                        }
-                    }
-                    match read_all(v) {
-                        Ok(r) => {
-                            // seq 是每卷各自从 1 开始的，合并时要给个全局序号，
-                            // 否则 Broken(at) 里的 at 指不明白是哪一卷的第几条
-                            for rec in &r {
-                                if let Body::Event { event } = &rec.body {
-                                    // 账本的起点：最早那条事件的墙钟。
-                                    // 「没有记录」和「记录开始前就这样了」靠它分开。
-                                    let secs = event.at.wall_ns / 1_000_000_000;
-                                    if earliest_event.map(|e| secs < e).unwrap_or(true) {
-                                        earliest_event = Some(secs);
-                                    }
-                                    let Some(path) = &event.path else { continue };
-                                    let f = self.facts.entry(path.clone()).or_default();
-                                    f.touches += 1;
-                                    // 创建者：Create 说了算；没有 Create 就退到最早那条
-                                    // Rename 或 Write。
-                                    //
-                                    // **Rename 必须算进去。** 大量工具保存文件走的是
-                                    // 「写临时文件 + rename」——本项目的 write_file、
-                                    // vim、sed -i 都是。只认 Create/Write 的话，
-                                    // 这类改动在账本里有记录，却永远认不出是谁干的，
-                                    // 界面上就一直是灰的（这个坑真踩过：整个
-                                    // skynet-archive 仓库都以为是「未记账」）。
-                                    //
-                                    // 顺序仍是 Create > Rename > Write：Create 可以覆盖
-                                    // 后面一堆 Write（agent 建完立刻写），但后两者
-                                    // 不能覆盖已有结论——否则最后那个编辑者会冒充创建者。
-                                    let is_create = matches!(event.action, Action::Create);
-                                    let is_rename = matches!(event.action, Action::Rename);
-                                    let is_write = matches!(event.action, Action::Write);
-                                    if is_create
-                                        || ((is_rename || is_write) && f.creator.is_none())
-                                    {
-                                        let cg = event.actor.cgroup.as_deref();
-                                        let exe = event.actor.exe.as_deref();
-                                        f.agent = agents::identify(cg, exe);
-                                        f.creator = agents::actor_label(cg, exe);
-                                    }
-                                }
-                            }
-                            self.records.extend(r);
-                        }
-                        Err(e) => {
-                            if broken.is_none() {
-                                broken = Some((0, format!("读不了 {}：{e}", v.display())));
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    if broken.is_none() {
-                        broken = Some((0, format!("验不了 {}：{e}", v.display())));
-                    }
-                }
-            }
-        }
-
-        self.ledger_lines = lines_total;
-        self.ledger_last_write = newest_mtime;
-        self.ledger_start = earliest_event.and_then(|s| {
-            std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(s as u64))
-        });
-        self.chain = match broken {
-            None => ChainState::Ok,
-            Some((at, why)) => ChainState::Broken(at, why),
-        };
-    }
-
-    /// 拖拽的每一帧：画跟随鼠标的小牌子；松手时决定落到哪个窗格。
-    ///
-    /// 落点用「鼠标在哪个窗格的矩形里」判断，不用 egui 的 dnd payload——
-    /// payload 需要两边都改成 dnd_drop_zone，会把整块列表包一层，
-    /// 反而干扰滚动和行内的拖动手感。
     fn handle_drag(&mut self, ctx: &egui::Context) {
         let Some(d) = self.drag.as_ref() else { return };
 
@@ -1264,12 +987,6 @@ impl App {
         self.transfer(paths, &dest, !copy, to, transfer::Via::Drag);
     }
 
-    fn event_count(&self) -> usize {
-        self.records
-            .iter()
-            .filter(|r| matches!(r.body, Body::Event { .. }))
-            .count()
-    }
 
     fn pane(&mut self, side: usize) -> &mut Pane {
         match side {
@@ -1324,7 +1041,7 @@ impl App {
         self.bg.submit(move || bg::scan_dir(side, gen, cwd));
     }
 
-    /// 后台扫描回来：在 UI 线程补账本 facts，再换掉窗格内容。
+    /// 后台扫描回来：换掉窗格内容。
     fn apply_dir_scan(&mut self, d: bg::DirScan) {
         if d.gen != self.scan_gen[d.side] {
             return;
@@ -1334,21 +1051,7 @@ impl App {
         }
         let mut out = Vec::with_capacity(d.entries.len());
         for r in d.entries {
-            let key = r.path.to_string_lossy().into_owned();
-            let facts = self.facts.get(&key).cloned().unwrap_or_default();
-            let by_agent = facts.agent.is_some();
-            let predates_ledger = facts.touches == 0
-                && match (r.modified, self.ledger_start) {
-                    (Some(m), Some(s)) => m < s,
-                    _ => false,
-                };
-            let origin = if by_agent {
-                Origin::Ai
-            } else if facts.creator.is_some() {
-                Origin::Personal
-            } else {
-                classify(&r.path)
-            };
+            let origin = classify(&r.path);
             out.push(Entry {
                 hidden: r.hidden,
                 kind: icons::kind_of(&r.name, r.is_dir),
@@ -1359,10 +1062,6 @@ impl App {
                 is_dir: r.is_dir,
                 size: r.size,
                 modified: r.modified,
-                touches: facts.touches,
-                creator: facts.creator.clone(),
-                by_agent,
-                predates_ledger,
             });
         }
         if let Some(e) = d.err {
@@ -1450,448 +1149,6 @@ impl App {
             }
         }
     }
-
-    fn records_for(&self, path: &Path) -> Vec<&Record> {
-        let needle = path.to_string_lossy();
-        self.records
-            .iter()
-            .filter(|r| match &r.body {
-                Body::Event { event } => event.path.as_deref() == Some(needle.as_ref()),
-                _ => false,
-            })
-            .collect()
-    }
-
-    /// 状态条上那行「记账怎么样」。
-    ///
-    /// 光说「有 N 条记录」是不够的——采集器挂掉之后账本不会变小，
-    /// 界面照样显示 N 条，用户会以为一切正常。真正的判据是**最后一条记录
-    /// 是什么时候写的**：90 秒没动就说明没人在记了。
-    ///
-    /// 这条比颜色重要：不知道自己被记录，和没被记录一样糟。
-/// 记账面板。
-    ///
-    /// 这个面板存在的理由只有一条：用户必须能**随时停、随时清**。
-    /// 记录「谁在什么时候碰了哪个文件」是在攒一份行为档案，
-    /// 没有这两颗按钮，前面所有「数据只在本机」的承诺都像空话。
-    fn draw_rec_panel(&mut self, ctx: &egui::Context) {
-        if !self.rec_panel {
-            return;
-        }
-        let paused = self.ledger_dir.join("paused");
-        let is_paused = paused.exists();
-        let live = self.chain_state_live();
-        let mut close = false;
-
-        // 面板锚在右上角，工具栏下方
-        egui::Area::new(egui::Id::new("recpanel"))
-            // 锚在右上角、工具栏下方。用 anchor 而不是算坐标：
-            // 屏幕尺寸、缩放、任务栏有没有占位，都不用自己管。
-            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-14.0, TITLE_H + TOOLS_H + 6.0))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                let rect = Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_min_width(288.0);
-                    ui.set_max_width(288.0);
-
-                    // —— 状态 ——
-                    let (label, color) = if is_paused {
-                        ("记录已暂停".to_string(), theme::WARN)
-                    } else {
-                        match &self.chain {
-                            ChainState::Missing => ("记录未启用".to_string(), theme::FAINT),
-                            ChainState::Broken(..) => (self.fmt_chain(), theme::DANGER),
-                            ChainState::Ok => (self.fmt_chain(), if live { theme::OK } else { theme::WARN }),
-                        }
-                    };
-                    ui.label(RichText::new("记录").size(11.0).color(theme::FAINT));
-                    ui.add_space(2.0);
-                    ui.label(RichText::new(label).size(12.5).color(color));
-                    ui.add_space(8.0);
-
-                    // —— 未启用：给一条能走通的路 ——
-                    if matches!(self.chain, ChainState::Missing) {
-                        // Windows 上没有采集后端（见 crates/probe/src/etw.rs，
-                        // 现在只有探测模式），也就没有 skyarc-setup。
-                        // 照 Linux 那样让用户去跑一条不存在的命令，
-                        // 他会以为装漏了，然后反复试——比不说更糟。
-                        #[cfg(unix)]
-                        {
-                            ui.label(
-                                RichText::new(
-                                    "要记录「谁在什么时候碰了哪个文件」，需要装一次后台采集器。\n\
-                                     装的时候会问一次系统密码，之后不再问。",
-                                )
-                                .size(11.0)
-                                .color(theme::DIM),
-                            );
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new("在终端执行一次（会问一次密码）：")
-                                    .size(11.0)
-                                    .color(theme::FAINT),
-                            );
-                            // 一条短命令，不是一长串路径：面板只有 288 宽，
-                            // 路径会在中间断成两行，看着像命令有错。
-                            let cmd = "skyarc-setup";
-                            ui.label(
-                                RichText::new(cmd)
-                                    .size(12.0)
-                                    .color(theme::TEXT)
-                                    .monospace(),
-                            );
-                            ui.add_space(6.0);
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("复制这条命令").size(11.5),
-                                    )
-                                    .frame(false),
-                                )
-                                .clicked()
-                            {
-                                ctx.copy_text(cmd.to_string());
-                                self.note_ok("命令已复制，粘到终端里执行");
-                                close = true;
-                            }
-                        }
-                        #[cfg(not(unix))]
-                        {
-                            ui.label(
-                                RichText::new(
-                                    "这个版本的记录功能还没做。\n\
-                                     浏览、移动、复制、撤销、校验都正常，\
-                                     但「谁碰过这个文件」暂时查不到——\
-                                     不假装有，也不给你一条跑不通的命令。",
-                                )
-                                .size(11.0)
-                                .color(theme::DIM),
-                            );
-                        }
-                        ui.add_space(4.0);
-                    } else {
-                        // —— 暂停 / 恢复 ——
-                        ui.horizontal(|ui| {
-                            let label = if is_paused { "恢复记录" } else { "暂停记录" };
-                            if ui
-                                .add(egui::Button::new(RichText::new(label).size(11.5)).frame(false))
-                                .clicked()
-                            {
-                                if is_paused {
-                                    let _ = std::fs::remove_file(&paused);
-                                    self.note_ok("已恢复记录");
-                                } else {
-                                    match std::fs::write(&paused, b"") {
-                                        Ok(_) => self.note_ok("已暂停；恢复后这段时间会记作「暂停过」"),
-                                        Err(e) => self.note_err(format!("暂停失败：{e}")),
-                                    }
-                                }
-                            }
-                            ui.add_space(12.0);
-
-                            // —— 清空：两步。第一步之后 3 秒内不点就失效 ——
-                            let armed = self
-                                .rec_confirm_clear
-                                .map(|t| t.elapsed() < std::time::Duration::from_secs(3))
-                                .unwrap_or(false);
-                            let label = if armed { "确认清空？" } else { "清空账本" };
-                            let color = if armed { theme::DANGER } else { theme::DIM };
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new(label).size(11.5).color(color))
-                                        .frame(false),
-                                )
-                                .clicked()
-                            {
-                                if armed {
-                                    self.wipe_ledger();
-                                    self.rec_confirm_clear = None;
-                                    close = true;
-                                } else {
-                                    self.rec_confirm_clear = Some(Instant::now());
-                                }
-                            }
-                        });
-                        if self.rec_confirm_clear.is_some() {
-                            ctx.request_repaint_after(std::time::Duration::from_millis(500));
-                        }
-                        ui.add_space(8.0);
-                    }
-
-                    // 这里要横线。sep() 是工具栏用的竖线，放进垂直布局里
-                    // 会缩成一个小点，看着像渲染坏了。
-                    let w = ui.available_width();
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), egui::Sense::hover());
-                    ui.painter().rect_filled(r, 0.0, theme::SEPARATOR);
-                    ui.add_space(6.0);
-
-                    // —— 记录范围 ——
-                    if !matches!(self.chain, ChainState::Missing) {
-                        ui.label(RichText::new("记录范围").size(11.0).color(theme::FAINT));
-                        if let Some(draft) = &self.rec_scope_edit {
-                            let mut d = draft.clone();
-                            let r = ui.add(
-                                egui::TextEdit::multiline(&mut d)
-                                    .desired_rows(4)
-                                    .font(egui::TextStyle::Monospace)
-                                    .desired_width(f32::INFINITY),
-                            );
-                            if r.changed() {
-                                self.rec_scope_edit = Some(d);
-                            }
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .add(egui::Button::new(RichText::new("保存").size(11.5)).frame(false))
-                                    .clicked()
-                                {
-                                    if let Some(txt) = self.rec_scope_edit.clone() {
-                                        self.save_scope(&txt);
-                                    }
-                                    self.rec_scope_edit = None;
-                                }
-                                ui.add_space(10.0);
-                                if ui
-                                    .add(egui::Button::new(RichText::new("取消").size(11.5)).frame(false))
-                                    .clicked()
-                                {
-                                    self.rec_scope_edit = None;
-                                }
-                            });
-                        } else {
-                            let sc = self.scope_now();
-                            if sc.is_empty() {
-                                ui.label(
-                                    RichText::new("未设置（默认整个主目录）")
-                                        .size(10.5)
-                                        .color(theme::FAINT),
-                                );
-                            } else {
-                                ui.label(
-                                    RichText::new(sc.join("\n"))
-                                        .size(10.5)
-                                        .color(theme::DIM)
-                                        .monospace(),
-                                );
-                            }
-                            if ui
-                                .add(egui::Button::new(RichText::new("编辑范围").size(11.5)).frame(false))
-                                .clicked()
-                            {
-                                self.rec_scope_edit = Some(self.scope_now().join("\n"));
-                            }
-                        }
-                        ui.add_space(6.0);
-                        let w2 = ui.available_width();
-                        let (r2, _) = ui.allocate_exact_size(egui::vec2(w2, 1.0), egui::Sense::hover());
-                        ui.painter().rect_filled(r2, 0.0, theme::SEPARATOR);
-                        ui.add_space(6.0);
-                    }
-
-                    // —— 现状：记了什么、记在哪、多大 ——
-                    ui.label(
-                        RichText::new(format!(
-                            "{} 条 · {}",
-                            self.ledger_lines,
-                            human_size(self.ledger_bytes())
-                        ))
-                        .size(11.0)
-                        .color(theme::DIM),
-                    );
-                    // 只在「真的在记」的时候留一句边界说明。
-                    //
-                    // 未启用时那三句全删：用户正看着一条命令准备去跑，
-                    // 这时候讲「只存路径不存内容」既不解决问题也不是决策依据，
-                    // 只是挡在命令后面的一堆字。面板是操作面板，不是说明书；
-                    // 完整边界在 README 和 docs/collector.md 里。
-                    //
-                    // 已启用时留最要紧的那一句——用户此刻确实在被记录，
-                    // 他有权知道记录里到底有什么。
-                    if !matches!(self.chain, ChainState::Missing) {
-                        ui.label(
-                            RichText::new("只存路径与内容指纹前几位，不存文件内容，不联网")
-                                .size(10.5)
-                                .color(theme::FAINT),
-                        );
-                    }
-                });
-                let _ = rect;
-
-                // 点面板外面就关掉。
-                // 刚打开的那一帧跳过：那一下点击既是「打开开关」又落在
-                // 面板外，不跳过就会开了立刻关，表现为「点了没反应」。
-                if self.rec_panel_fresh {
-                    self.rec_panel_fresh = false;
-                } else if ctx.input(|i| i.pointer.primary_clicked()) {
-                    if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
-                        if !rect.response.rect.contains(pos) {
-                            close = true;
-                        }
-                    }
-                }
-                if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    close = true;
-                }
-            });
-
-        if close {
-            self.rec_panel = false;
-            self.rec_confirm_clear = None;
-        }
-    }
-
-
-    /// 当前的记录范围：优先读 scope 文件，没有就给默认的那几个目录。
-    fn scope_now(&self) -> Vec<String> {
-        let f = self.ledger_dir.join("scope");
-        if let Ok(t) = std::fs::read_to_string(&f) {
-            let v: Vec<String> = t
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty() && !l.starts_with('#'))
-                .map(str::to_string)
-                .collect();
-            if !v.is_empty() {
-                return v;
-            }
-        }
-        default_scope()
-    }
-
-    /// 存范围。**不碰 systemd**，只写一个文件，然后请服务重起一遍。
-    ///
-    /// 采集器启动时读这个文件。改单元文件要 daemon-reload，
-    /// 而「记哪些目录」是日常会改的偏好，不是部署配置。
-    fn save_scope(&mut self, text: &str) {
-        let clean: Vec<String> = text
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(str::to_string)
-            .collect();
-        if clean.is_empty() {
-            self.note_err("至少要留一个目录，否则什么都没记");
-            return;
-        }
-        // 不存在的目录直接拒：写进去只会让采集器静默少记一块
-        let missing: Vec<&str> = clean
-            .iter()
-            .map(|s| s.as_str())
-            .filter(|s| !std::path::Path::new(s).is_dir())
-            .collect();
-        if !missing.is_empty() {
-            self.note_err(format!("这些不是目录：{}", missing.join("、")));
-            return;
-        }
-        let _ = std::fs::create_dir_all(&self.ledger_dir);
-        match std::fs::write(self.ledger_dir.join("scope"), clean.join("\n") + "\n") {
-            Ok(_) => {
-                // 让服务重起一遍读新范围。
-                //
-                // 两处以前是错的：
-                //   一、用的是 `--user`，可服务装在 /etc/systemd/system（system 级），
-                //       用户级那套根本没有这个单元，重起永远失败——而失败被吞成
-                //       「采集器没在跑」，看着像正常降级。实际上范围一直没生效。
-                //   二、没有 cfg 保护，Windows 上没有 systemctl，这段要么报错
-                //       要么静默什么都不做。
-                //
-                // system 级重起要 root，走 pkexec 弹一次授权。
-                // 用户不授权也没关系：范围文件已经写下去了，下次服务重启会读到。
-                #[cfg(unix)]
-                {
-                    let ok = std::process::Command::new("pkexec")
-                        .args(["systemctl", "restart", "skyarc-collect"])
-                        .status()
-                        .map(|s| s.success())
-                        .unwrap_or(false);
-                    if ok {
-                        self.note_ok("范围已保存，采集器已重起");
-                    } else {
-                        self.note_ok("范围已保存；采集器下次启动时生效");
-                    }
-                }
-                #[cfg(not(unix))]
-                {
-                    // Windows 上的采集后端还没接（见 crates/probe/src/etw.rs，
-                    // 现在只有探测模式），所以这里没有「重起采集器」这回事。
-                    // 说清楚，不要假装保存完就生效了。
-                    self.note_ok("范围已保存（本平台暂未实现采集）");
-                }
-            }
-            Err(e) => self.note_err(format!("写不进去：{e}")),
-        }
-    }
-
-    /// 最新那条记录距今多久，用来判断采集器还在不在。
-    fn chain_state_live(&self) -> bool {
-        self.ledger_last_write
-            .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
-            .map(|d| d.as_secs() < 90)
-            .unwrap_or(false)
-    }
-
-    fn ledger_bytes(&self) -> u64 {
-        ledger_volumes(&self.ledger_dir)
-            .iter()
-            .filter_map(|p| std::fs::metadata(p).ok())
-            .map(|m| m.len())
-            .sum()
-    }
-
-    /// 清空账本。**这不是「覆盖成空」，是删文件。**
-    ///
-    /// 想清楚这件事：账本是证据，删了就没了。所以它必须是一个
-    /// 明确、显眼、要两次点击的动作，而不是藏在某个「重置」里。
-    /// 反过来，不给这个按钮更糟——用户会自己去 rm，还以为是 bug。
-    fn wipe_ledger(&mut self) {
-        let vols = ledger_volumes(&self.ledger_dir);
-        let mut n = 0;
-        for v in &vols {
-            if std::fs::remove_file(v).is_ok() {
-                n += 1;
-            }
-        }
-        self.chain = ChainState::Missing;
-        self.ledger_lines = 0;
-        self.ledger_last_write = None;
-        self.facts.clear();
-        self.records.clear();
-        self.note_ok(format!("已清空 {n} 份账本"));
-        self.load_all();
-    }
-
-    fn fmt_chain(&self) -> String {
-        // 用户按了暂停：账本还在、mtime 还新，但那之后不会再有记录。
-        // 不说这一句，界面会一直显示「记账中」，而实际上没在记。
-        if self.ledger_dir.join("paused").exists() {
-            return "记录已暂停".to_string();
-        }
-        match &self.chain {
-            ChainState::Ok => {
-                let idle = self
-                    .ledger_last_write
-                    .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
-                    .map(|d| d.as_secs());
-                match idle {
-                    Some(s) if s < 90 => {
-                        if s < 10 {
-                            "记录中".to_string()
-                        } else {
-                            format!("记录中 · {}前有记录", human_time(self.ledger_last_write))
-                        }
-                    }
-                    Some(_) => format!(
-                        "记录已停 · {}没记录",
-                        human_time(self.ledger_last_write)
-                    ),
-                    None => format!("记录 {} 条", self.event_count()),
-                }
-            }
-            ChainState::Broken(at, why) => format!("记录第 {at} 处断链（{why}）"),
-            ChainState::Missing => "记录未启用".to_string(),
-        }
-    }
-
-    // ———————————————————————— 提示 ————————————————————————
 
     fn note_ok(&mut self, s: impl Into<String>) {
         self.notice = Some((s.into(), false, Instant::now()));
@@ -2128,10 +1385,6 @@ impl App {
                     is_link: false,
                     size: 0,
                     modified: Some(std::time::SystemTime::now()),
-                    touches: 0,
-                    creator: None,
-                    by_agent: false,
-                    predates_ledger: false,
                     hidden: false,
                 };
                 self.entries_ver = self.entries_ver.wrapping_add(1);
@@ -2452,57 +1705,6 @@ fn kind_of(name: &str, is_dir: bool) -> &'static str {
     }
 }
 
-struct Behavior {
-    /// 真正的读：Read / Mmap / Sendfile。不含 open——
-    /// 「打开」只是碰过，「读」才是数据流出去。
-    reads: u64,
-    readers: Vec<String>,
-    opens: u64,
-    writes: u64,
-    writers: Vec<String>,
-    removes: u64,
-}
-
-fn behavior_of(recs: &[&Record]) -> Behavior {
-    let mut b = Behavior {
-        reads: 0,
-        readers: Vec::new(),
-        opens: 0,
-        writes: 0,
-        writers: Vec::new(),
-        removes: 0,
-    };
-    for r in recs {
-        let Body::Event { event } = &r.body else {
-            continue;
-        };
-        // 认得出 agent 就用 agent 名，否则退回 exe 文件名。
-        // 不这么做的话，foot 会写成「Claude Code 创建 · 读过 1 次 (claude)」——
-        // 同一件事说两遍，而且一遍是人话一遍是二进制名。
-        let exe = agents::actor_label(
-            event.actor.cgroup.as_deref(),
-            event.actor.exe.as_deref(),
-        )
-        .unwrap_or_else(|| "?".into());
-        match event.action {
-            skyarchive::Action::Open => b.opens += 1,
-            skyarchive::Action::Unlink => b.removes += 1,
-            a if !a.is_mutation() => {
-                b.reads += 1;
-                if !b.readers.iter().any(|x| x == &exe) {
-                    b.readers.push(exe);
-                }
-            }
-            _ => {
-                b.writes += 1;
-                if !b.writers.iter().any(|x| x == &exe) {
-                    b.writers.push(exe);
-                }
-            }
-        }
-    }
-    b
-}
 
 /// 模糊匹配：needle 的字符按顺序出现在 hay 里就算命中（忽略大小写、跳过空格）。
 ///
@@ -2567,28 +1769,13 @@ fn visible_indices(pane: &Pane, f: Filters, query: &str) -> Vec<usize> {
 }
 
 fn tint(e: &Entry, f: Filters) -> Color32 {
-    let base = match e.origin {
+    match e.origin {
         Origin::System if f.tint_system => Origin::System.color(),
         Origin::Personal if f.tint_personal => Origin::Personal.color(),
         Origin::Software if f.tint_software => Origin::Software.color(),
-        Origin::Ai if f.tint_ai => Origin::Ai.color(),
         _ => theme::TEXT,
-    };
-    // 「早于账本、又没有记录」压暗一档——**只对路径也答不出分类的文件**。
-    //
-    // 关键是这个顺序。第一版把它放在 match 前面直接 return，结果 `/bin`、`/boot`
-    // 这些路径明明能确定是系统目录，却因为「早于账本」被压成灰的，
-    // 涛哥看到的「/ 下基本都是系统文件夹，可黄色没出来」就是它。
-    //
-    // 路径能确定的事不受账本影响：`/etc` 是不是系统目录，跟有没有记录无关。
-    // 只有在 Personal（主目录里的东西）这种「路径只能说是谁的，说不出谁建的」
-    // 的情况下，「账本还没开始」才是一条真实的无知。
-    if e.predates_ledger && e.touches == 0 && matches!(e.origin, Origin::Personal) {
-        return base.gamma_multiply(0.55);
     }
-    base
 }
-
 /// 解码内置的应用图标。
 ///
 /// 图和哨兵一样走「SVG 导出 PNG → include_bytes! 嵌进二进制」：
@@ -2819,19 +2006,11 @@ impl eframe::App for App {
         // 状态条上的记账信息晚一帧补上——肉眼分不出来，但启动快了半秒。
         if !self.booted {
             self.booted = true;
-            self.load_ledger();
-            // 账本读完之后**必须重扫一遍目录**。
-            //
-            // 目录条目里的 by_agent / origin 是 load_pane 时算的，那一刻
-            // facts 还是空的（账本延到首帧之后才读），于是所有文件都是
-            // 「不是 agent 建的」。facts 到手了却不重算，界面就永远不变紫——
-            // 这一条是「启动瘦身」那次改动带进来的回归，靠演示账本才照出来。
             self.reload();
 
             // QA 选中的旋钮要在这里再设一次。
             //
             // 初始化时设过一次，但首帧这里又 load_all() 了一遍（要带上账本的
-            // by_agent 重算来源），而 load_pane 会清 cursor——「换了目录就清选择」
             // 本身是对的，代价是截图旋钮白设。实测症状是「设了 SKYARC_SELECT，
             // 状态条还是只显示 N 项」，查了一圈时序才发现。
             if let Ok(n) = std::env::var("SKYARC_SELECT") {
@@ -2842,18 +2021,6 @@ impl eframe::App for App {
                 }
             }
 
-            // 第一次跑这个程序、而且还没有账本：把记账面板打开一次。
-            //
-            // 记账是这个产品的本体。把它藏在一颗图标后面等人自己发现，
-            // 等于默认它不会被发现——用户会看到一堆「未记账」的颜色，
-            // 却不知道那本来可以是什么。
-            //
-            // 只弹一次：看过、关掉了就写进 state.json，以后不再自动出现。
-            // 每次启动都提醒「你还没开启记账」，那不是提醒，是骚扰。
-            if !self.ledger_asked && matches!(self.chain, ChainState::Missing) {
-                self.rec_panel = true;
-                self.ledger_asked = true;
-            }
 
             ui.ctx().request_repaint();
         }
@@ -2864,19 +2031,10 @@ impl eframe::App for App {
         if self.tx.snapshot().active {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
         }
-        // 记账状态要随时间变化：「记账中 · 12 秒前」→「3 分钟前」→「记账已停」。
-        // 界面完全静止时也该走这三次转换，所以每 30 秒醒一次。
-        // 代价可以忽略：一次重绘是几毫秒的 CPU。
-        if self.booted {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_secs(30));
-        }
         self.handle_keys(ui);
 
         self.title_bar(ui);
         self.toolbar(ui);
-        let ctx_rec = ui.ctx().clone();
-        self.draw_rec_panel(&ctx_rec);
         self.term_panel(ui);
 
         // 标题栏和工具栏之间那道缝。
@@ -2995,8 +2153,6 @@ impl eframe::App for App {
             let mut pane_rects: Vec<egui::Rect> = vec![egui::Rect::NOTHING; n];
             let mut new_split = self.split;
             let mut new_split2 = self.split2;
-            let mut new_hsplit_l = self.hsplit_l;
-            let mut new_hsplit_r = self.hsplit_r;
             let mut want_cancel = false;
 
             let area = egui::Rect::from_min_size(
@@ -3008,14 +2164,12 @@ impl eframe::App for App {
                 area,
                 self.split,
                 self.split2,
-                self.hsplit_l,
-                self.hsplit_r,
                 splitter,
                 &snap,
             );
 
             // 逐栏画。位置用 scope_builder 钉死：allocate_ui_with_layout 是
-            // 顺序流式分配的，只能摆「一排」，摆不出田字。
+            // 顺序流式分配的，只能摆「一排」。
             for (i, r) in rects.iter().enumerate() {
                 let mut out: Option<PaneOut> = None;
                 ui.scope_builder(egui::UiBuilder::new().max_rect(*r), |ui| {
@@ -3059,8 +2213,8 @@ impl eframe::App for App {
             // 留白在分数缩放下必然糊成 2px（边界落在半物理像素上），
             // 所以缝不靠留白表达，靠画线。每栏的相邻边画一条。
             let snapf = |v: f32| (v * ppp).round() / ppp;
-            let (x0, y0) = (area.min.x, area.min.y);
-            let (x1, y1) = (area.max.x, area.max.y);
+            let (y0, y1) = (area.min.y, area.max.y);
+
 
             // 这里**不画**那四条外框。
             //
@@ -3072,15 +2226,11 @@ impl eframe::App for App {
 
             // 内部缝 + 可拖动的分割线（常态就画，不然紧贴深色输入框时看不见）
             //   两栏：1 条竖线   三栏：2 条竖线
-            //   田字：1 条竖线 + **两条横线**（左右两列各一条，各拖各的）
-            #[derive(Clone, Copy, PartialEq)]
+            //   三栏：2 条竖线
+                        #[derive(Clone, Copy, PartialEq)]
             enum SeamKind {
                 Split,
                 Split2,
-                /// 左列那条横线
-                HLeft,
-                /// 右列那条横线
-                HRight,
             }
             let mut seams: Vec<(egui::Rect, SeamKind)> = Vec::new();
             let half = splitter * 0.5;
@@ -3102,47 +2252,13 @@ impl eframe::App for App {
                         ));
                     }
                 }
-                PaneLayout::Four => {
-                    let cx = snapf(rects[0].max.x + half);
-                    seams.push((
-                        egui::Rect::from_min_size(pos2(cx, y0), egui::vec2(splitter, y1 - y0)),
-                        SeamKind::Split,
-                    ));
-                    // 左列的横线只横跨左列，右列的同理——两条能停在不同高度，
-                    // 这正是「各拖各的」看得见的地方
-                    let cyl = snapf(rects[0].max.y + half);
-                    seams.push((
-                        egui::Rect::from_min_size(
-                            pos2(x0, cyl),
-                            egui::vec2(rects[0].max.x - x0, splitter),
-                        ),
-                        SeamKind::HLeft,
-                    ));
-                    let cyr = snapf(rects[2].max.y + half);
-                    seams.push((
-                        egui::Rect::from_min_size(
-                            pos2(rects[2].min.x, cyr),
-                            egui::vec2(x1 - rects[2].min.x, splitter),
-                        ),
-                        SeamKind::HRight,
-                    ));
-                }
             }
 
             for (k, (s, kind)) in seams.iter().enumerate() {
-                let vertical = matches!(kind, SeamKind::Split | SeamKind::Split2);
-                let hot = if vertical {
-                    s.expand2(egui::vec2(4.0, 0.0))
-                } else {
-                    s.expand2(egui::vec2(0.0, 4.0))
-                };
+                let hot = s.expand2(egui::vec2(4.0, 0.0));
                 let resp = ui.interact(hot, ui.id().with(("seam", k)), Sense::drag());
                 if resp.hovered() || resp.dragged() {
-                    ui.ctx().set_cursor_icon(if vertical {
-                        egui::CursorIcon::ResizeHorizontal
-                    } else {
-                        egui::CursorIcon::ResizeVertical
-                    });
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 }
                 if resp.dragged() {
                     let d = resp.drag_delta();
@@ -3155,18 +2271,8 @@ impl eframe::App for App {
                             let cw = (area.width() - splitter * 2.0).max(1.0);
                             new_split2 = (new_split2 + d.x / cw).clamp(0.15, 0.9);
                         }
-                        SeamKind::HLeft => {
-                            let ch = (area.height() - splitter).max(1.0);
-                            new_hsplit_l = (new_hsplit_l + d.y / ch).clamp(0.15, 0.85);
-                        }
-                        SeamKind::HRight => {
-                            let ch = (area.height() - splitter).max(1.0);
-                            new_hsplit_r = (new_hsplit_r + d.y / ch).clamp(0.15, 0.85);
-                        }
                     }
                 }
-                // 常态就画一条：缝的两侧常常紧贴着深色输入框（地址栏 #24），
-                // 「靠留白露底色」在这里等于没画。悬停再亮一档、拖动时用强调色。
                 let col = if resp.dragged() {
                     theme::ACCENT
                 } else if resp.hovered() {
@@ -3179,8 +2285,6 @@ impl eframe::App for App {
 
             self.split = new_split;
             self.split2 = new_split2;
-            self.hsplit_l = new_hsplit_l;
-            self.hsplit_r = new_hsplit_r;
             self.pane_rects = pane_rects;
             if want_cancel {
                 self.tx.cancel();
@@ -3351,7 +2455,6 @@ struct FootInfo {
     marks_files: usize,
     /// 光标停在哪一项的详情。没光标就是 None。
     sel: Option<SelInfo>,
-    chain: String,
     /// 操作结果提示，只挂在激活窗格那一条上——不然左右两条同时闪同一句话。
     notice: Option<(String, bool)>,
     /// 正在往这一栏搬东西的话，状态条改说搬运动作。
@@ -3365,9 +2468,6 @@ struct SelInfo {
     size: u64,
     mt: Option<std::time::SystemTime>,
     origin: Origin,
-    creator: Option<String>,
-    by_agent: bool,
-    beh: Behavior,
 }
 
 /// 一条状态条。高度由调用方给（FOOT_H），这里只负责内容。
@@ -3464,14 +2564,14 @@ fn draw_foot(ui: &mut Ui, f: &FootInfo, ppp: f32) -> bool {
                 ui.add_space(6.0);
                 // 细条：3px 高、直角、底是输入框的深色、已完成段用强调色。
                 // 刻意做得很窄——它是状态条上的一个注脚，不是要抢视线的控件。
-                let (bar, _) = ui.allocate_exact_size(egui::vec2(96.0, 3.0), Sense::hover());
+                let (bar, _) = ui.allocate_exact_size(egui::vec2(120.0, 2.0), Sense::hover());
                 let pn = ui.painter();
                 pn.rect_filled(bar, 0.0, theme::FIELD_BORDER);
                 if pct > 0.0 {
                     pn.rect_filled(
                         egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * pct, bar.height())),
                         0.0,
-                        theme::ACCENT,
+                        theme::OK,
                     );
                 }
             });
@@ -3517,11 +2617,10 @@ fn draw_foot(ui: &mut Ui, f: &FootInfo, ppp: f32) -> bool {
             const C_SIZE: f32 = 56.0;
             const C_TIME: f32 = 70.0;
             const C_SRC: f32 = 104.0;
-            const C_BEH: f32 = 132.0;
             const GAP: f32 = 8.0;
             ui.spacing_mut().item_spacing.x = GAP;
             let name_w =
-                (full - C_TYPE - C_SIZE - C_TIME - C_SRC - C_BEH - GAP * 5.0).max(80.0);
+                (full - C_TYPE - C_SIZE - C_TIME - C_SRC - GAP * 4.0).max(80.0);
 
             let dbg_cols = std::env::var("SKYARC_DEBUG_FOOT").is_ok();
             let cell = |ui: &mut Ui, w: f32, txt: &str, col: Color32, mono: bool| {
@@ -3552,64 +2651,15 @@ fn draw_foot(ui: &mut Ui, f: &FootInfo, ppp: f32) -> bool {
             cell(ui, C_SIZE, &size_txt, theme::FAINT, true);
             cell(ui, C_TIME, &human_time(s.mt), theme::FAINT, false);
 
-            // 来源和创建者合成一段。
-            //
-            // 以前是两段：「AI」+「Hermes 创建」。同一件事说两遍，而且合起来
-            // 占的宽度随名字变——现在写成 `分类：具体是谁`，一段说完：
-            //   Agent：Hermes     账本里有 agent 记录
-            //   个人：skynet      在个人目录下（skynet 是用户名，不是猜的创建者）
-            //   系统 / 软件包      路径能确定的那两类
-            let (src_txt, src_col) = match (s.by_agent, s.creator.as_deref()) {
-                (true, Some(c)) => (format!("Agent：{c}"), theme::AI),
-                (false, Some(c)) => {
-                    (format!("{}：{c}", s.origin.label()), s.origin.color())
-                }
-                _ => match s.origin {
-                    Origin::Personal => (format!("个人：{}", user_name()), theme::OK),
-                    _ => (s.origin.label().to_string(), s.origin.color()),
-                },
+            let (src_txt, src_col) = match s.origin {
+                Origin::Personal => (format!("个人：{}", user_name()), Origin::Personal.color()),
+                _ => (s.origin.label().to_string(), s.origin.color()),
             };
             cell(ui, C_SRC, &src_txt, src_col, false);
 
-            // 行为也压成一段定宽。三段各自出现/消失的话，
-            // 「有没有读过」会让「改过几次」左右跳。
-            // 这一列只放次数，不放「谁读的 / 谁改的」。
-            //
-            // 带名字会撑到 200+，定宽 132 里必然截成「改过 2 次（H…」——
-            // 截一半的括号比不写更难看，而且读者会以为内容坏了。
-            // 谁碰过这件事，鼠标点开那一项时在同一个状态条上按需要展开更好；
-            // 这里只要回答「这个文件被碰过几次」。
-            let b = &s.beh;
-            let mut parts: Vec<String> = Vec::new();
-            if b.reads > 0 {
-                parts.push(format!("读过 {} 次", b.reads));
-            } else if b.opens > 0 {
-                // 打开不等于读：没订阅 FAN_ACCESS，不知道读没读。
-                // 把不知道说成「没」，是这个产品最不该犯的错。
-                parts.push(format!("打开过 {} 次", b.opens));
-            }
-            if b.writes > 0 {
-                parts.push(format!("改过 {} 次", b.writes));
-            }
-            if b.removes > 0 {
-                parts.push(format!("删过 {} 次", b.removes));
-            }
-            let beh_resp = cell(ui, C_BEH, &parts.join("  "), theme::DIM, false);
-            // 谁碰过的明细走 tooltip：需要的人悬停就能看全，不需要的人不受干扰。
-            // 名字放在这一列里必然被截成「（H…」，那比不写更糟。
-            let mut tip = String::new();
-            if !b.readers.is_empty() {
-                tip.push_str(&format!("读过：{}\n", b.readers.join("、")));
-            }
-            if !b.writers.is_empty() {
-                tip.push_str(&format!("改过：{}", b.writers.join("、")));
-            }
-            if !tip.is_empty() {
-                beh_resp.on_hover_text(tip.trim_end().to_string());
-            }
         } else {
             ui.label(
-                RichText::new(format!("{} 项 · {}", f.n_entries, f.chain))
+                RichText::new(format!("{} 项", f.n_entries))
                     .small()
                     .color(theme::FAINT),
             );
@@ -3635,7 +2685,6 @@ fn draw_foot(ui: &mut Ui, f: &FootInfo, ppp: f32) -> bool {
 ///   单栏 → [0]
 ///   两栏 → [左, 右]
 ///   三栏 → [左, 中, 右]
-///   田字 → [左上, 左下, 右上, 右下]（按涛哥说的顺序）
 ///
 /// 缝从总量里先扣掉再分。不扣的话最后一栏会被缝挤出内容区，
 /// 「右侧窗体超出软件界面」就是这么来的。
@@ -3644,8 +2693,6 @@ fn layout_rects(
     area: egui::Rect,
     split: f32,
     split2: f32,
-    hsplit_l: f32,
-    hsplit_r: f32,
     gap: f32,
     snap: &dyn Fn(f32) -> f32,
 ) -> Vec<egui::Rect> {
@@ -3662,8 +2709,6 @@ fn layout_rects(
         }
         PaneLayout::Three => {
             let cw = area.width() - gap * 2.0;
-            // 第二道线永远在第一道右边：拖第一道越过第二道时把第二道推着走，
-            // 不允许出现宽度为负的栏
             let w0 = snap(cw * split.min(split2 - 0.05).max(0.08));
             let w1 = snap(cw * split2.max(split + 0.05).min(0.92)) - w0;
             let w1 = w1.max(60.0);
@@ -3674,23 +2719,8 @@ fn layout_rects(
                 mk(w0 + gap * 2.0 + w1, 0.0, w2, h),
             ]
         }
-        PaneLayout::Four => {
-            let cw = area.width() - gap;
-            let ch = area.height() - gap;
-            let lw = snap(cw * split);
-            // 两列各有自己的横线：左边拉多高不影响右边
-            let thl = snap(ch * hsplit_l).clamp(60.0, ch - 60.0);
-            let thr = snap(ch * hsplit_r).clamp(60.0, ch - 60.0);
-            vec![
-                mk(0.0, 0.0, lw, thl),
-                mk(0.0, thl + gap, lw, ch - thl),
-                mk(lw + gap, 0.0, cw - lw, thr),
-                mk(lw + gap, thr + gap, cw - lw, ch - thr),
-            ]
-        }
     }
 }
-
 impl App {
     /// 自绘标题栏：与哨兵同一套（34px / CHROME 底 / 手画窗口按钮）。
     fn title_bar(&mut self, ui: &mut Ui) {
@@ -3952,110 +2982,22 @@ impl App {
                 if swatch_toggle(ui, Origin::Software, self.filters.tint_software, "软件包文件着色") {
                     self.filters.tint_software = !self.filters.tint_software;
                 }
-                // AI 色块兼做记账的入口。
-                //
-                // 以前刷新左边还有一颗 activity 图标，管「开没开记账」。
-                // 那颗是多余的：用户看到「AI 创建」这个色块，心里的问题就是
-                // 「谁建的」，那正是记账在回答的——两个开关说的是同一件事。
-                // 一个功能两个入口，用户会以为它们各管各的。
-                //
-                // 现在只留这一个，但分情况：
-                //   账本为空（未启用）→ 点它直接把记账面板打开，别让用户
-                //     面对一个「点了没反应」的色块。他想看 AI 颜色却没有数据，
-                //     唯一有意义的下一步就是把采集器装上。
-                //   已经在记 → 正常切换着色
-                //   任何时候右键 → 打开面板（暂停 / 清空 / 记录范围都在那里）
-                // AI 这一组和前三个色块分开放：
-                // 前三个是「路径属于哪一类」，AI 是「谁建的」——判据不同源，
-                // 摆成一排会让人以为四个是同一层级的过滤条件。
-                //
-                // 用 vsep（竖线）不用 sep（那是 foot 里的小圆点）：
-                // 工具栏的分组记号一直是竖线，混用会让这一处看着像漏了东西。
-                vsep(ui);
-
-                let missing = matches!(self.chain, ChainState::Missing);
-                let ai_hint = if missing {
-                    "Agent 创建/使用的文件（还没开启记录，点一下去开）"
-                } else {
-                    "Agent 创建/使用的文件  ·  右键：记录设置"
-                };
-                let (ai_resp, ai_clicked) =
-                    swatch_toggle_resp(ui, Origin::Ai, self.filters.tint_ai, ai_hint);
-
-                // 色块后面跟一句人话 + 一个勾。
-                //
-                // 四个色块在未选中时都是同一个灰，光看方块分不出哪个是 Agent。
-                // 文字把这件事说破，勾表示「现在开着」——不用去猜那块紫是不是活的。
-                let txt_col = if missing {
-                    theme::FAINT
-                } else if self.filters.tint_ai {
-                    theme::DIM
-                } else {
-                    theme::FAINT
-                };
-                // 文字自己说状态：
-                //   没开  → 「开启记录Agent创建/使用的文件」
-                //   开了  → 「已开启记录Agent创建/使用的文件」
-                // 账本为空时一律显示「开启记录」——那时开了也记不到东西，
-                // 说「已开启」是撒谎。
-                let on_now = !missing && self.filters.tint_ai;
-                let label_text = if on_now {
-                    "已开启记录Agent创建/使用的文件"
-                } else {
-                    "开启记录Agent创建/使用的文件"
-                };
-                let lab = ui.add(
-                    egui::Label::new(RichText::new(label_text).size(11.0).color(txt_col))
-                        .sense(egui::Sense::click()),
-                );
-                if lab.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                let label_clicked = lab.clicked();
-                if ai_clicked || label_clicked {
-                    // 先切换，再考虑要不要开面板。
-                    // 以前是「空账本就只开面板、不切换」，结果用户点了一下
-                    // 开关纹丝不动——因为他要的是「把这个开关打开」，
-                    // 而不是「跟我讲一段道理」。开关得先动，道理随后说。
-                    self.filters.tint_ai = !self.filters.tint_ai;
-                    // 弹面板是打断。用户点开关是想切开关，不是想听一段说明——
-                    // 而且底栏一直写着「记录未启用」，他并不是不知道。
-                    // 要说的那句话走底栏提示（四秒自己消失），不抢走注意力。
-                    if matches!(self.chain, ChainState::Missing) {
-                        if self.filters.tint_ai {
-                            // 底栏一行放不下太多字，而且这里要说的只有一件事
-                            self.note_err("记录未启用——装了采集器才有东西可变色");
-                        }
-                    } else if self.filters.tint_ai
-                        && self.facts.values().all(|f| f.agent.is_none())
-                    {
-                        self.note_err("账本是空的——采集器没在跑，这个开关现在不会改变任何东西");
-                    }
-                }
-                if ai_resp.secondary_clicked() {
-                    self.rec_panel = true;
-                    self.rec_confirm_clear = None;
-                }
-
-
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     // 最右是刷新，搜索紧挨着它左边
                     if svg_icons::button(ui, &mut self.icons, "refresh-cw", true, "刷新  Ctrl+R") {
-                        self.load_ledger();
                         self.load_all();
                     }
                     ui.add_space(8.0);
 
-                // 布局：单栏 / 左右 / 左中右 / 田字。
+                // 布局：单栏 / 左右 / 左中右。
                 // 用 toggle 而不是普通按钮——「现在是几栏」得能一眼看出来，
                 // 四个一样的按钮并排，不标出当前那个就等于要用户自己数。
                 let mut want: Option<PaneLayout> = None;
                 // 这一串现在排在 right_to_left 里（刷新和搜索之间），
                 // 布局是从右往左摆的，所以数组要反着给，视觉上才是
-                // 单栏 → 两栏 → 三栏 → 田字 从左到右。正着给会打成
+                // 单栏 → 两栏 → 三栏 从左到右。正着给会打成
                 // 「田 / 三 / 二 / 单」，看着像排错了。
                 for (lay, icon, hint) in [
-                    (PaneLayout::Four, "layout-grid", "四栏（田字）"),
                     (PaneLayout::Three, "columns-3", "三栏（左中右）"),
                     (PaneLayout::Two, "columns-2", "两栏（左右）"),
                     (PaneLayout::One, "square", "单栏"),
@@ -4070,15 +3012,6 @@ impl App {
                     if lay == PaneLayout::Three && self.layout != PaneLayout::Three {
                         self.split = 1.0 / 3.0;
                         self.split2 = 2.0 / 3.0;
-                    }
-                    // 四栏默认正中：左右 0.5、上下各 0.5。
-                    // 切到田字时如果还留着上一轮拖过的比例，四块会大小不一——
-                    // 「田字」这个词本身就意味着四等分，先给正中间，
-                    // 用户想不平均自己拖。
-                    if lay == PaneLayout::Four && self.layout != PaneLayout::Four {
-                        self.split = 0.5;
-                        self.hsplit_l = 0.5;
-                        self.hsplit_r = 0.5;
                     }
                     self.layout = lay;
                     // 换布局不动目录：新增的窗格保留它原来的位置，
@@ -4202,10 +3135,7 @@ impl App {
             "panes": panes,
             "split": self.split,
             "split2": self.split2,
-            "hsplit_l": self.hsplit_l,
-            "hsplit_r": self.hsplit_r,
             "window": [self.win_size.x, self.win_size.y],
-            "ledger_asked": self.ledger_asked,
         });
         serde_json::to_string(&v).unwrap_or_default()
     }
@@ -4244,13 +3174,8 @@ impl App {
     fn restore_state(&mut self) {
         let Some(st) = load_state() else {
             // 从来没有过 state.json = 第一次跑这个程序
-            self.ledger_asked = false;
             return;
         };
-        self.ledger_asked = st
-            .get("ledger_asked")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
 
         if let Some(s) = st.get("layout").and_then(|v| v.as_str()) {
             if let Some(l) = PaneLayout::from_str(s) {
@@ -4286,8 +3211,6 @@ impl App {
         let f = |k: &str, d: f32| st.get(k).and_then(|v| v.as_f64()).map(|v| v as f32).unwrap_or(d);
         self.split = f("split", self.split).clamp(0.15, 0.85);
         self.split2 = f("split2", self.split2).clamp(0.15, 0.9);
-        self.hsplit_l = f("hsplit_l", self.hsplit_l).clamp(0.15, 0.85);
-        self.hsplit_r = f("hsplit_r", self.hsplit_r).clamp(0.15, 0.85);
     }
 
     /// 拍一份状态条快照。必须在 take 拿窗格之前调用。
@@ -4302,20 +3225,13 @@ impl App {
                 }
             }
         }
-        let sel = pane.cursor.and_then(|i| pane.entries.get(i)).map(|e| {
-            let recs = self.records_for(&e.path);
-            let beh = behavior_of(&recs);
-            SelInfo {
-                name: e.name.clone(),
-                is_dir: e.is_dir,
-                is_link: e.is_link,
-                size: e.size,
-                mt: e.modified,
-                origin: e.origin,
-                creator: e.creator.clone(),
-                by_agent: e.by_agent,
-                beh,
-            }
+        let sel = pane.cursor.and_then(|i| pane.entries.get(i)).map(|e| SelInfo {
+            name: e.name.clone(),
+            is_dir: e.is_dir,
+            is_link: e.is_link,
+            size: e.size,
+            mt: e.modified,
+            origin: e.origin,
         });
         // 提示只挂激活窗格那一条，否则左右两条同时闪同一句话
         let notice = if side == self.active {
@@ -4340,7 +3256,6 @@ impl App {
             marks_bytes,
             marks_files,
             sel,
-            chain: self.fmt_chain(),
             notice,
             tx,
         }
@@ -4912,7 +3827,6 @@ impl App {
                     }
                 }
                 "refresh" => {
-                    self.load_ledger();
                     self.load_all();
                 }
                 "toggle_hidden" => {
@@ -5078,7 +3992,6 @@ impl App {
         // 刷新：Ctrl+R。F5 留给「复制到对面」——那是 OFM 三十年没变的约定，
         // 习惯 Total Commander 的人按 F5 是想复制，得到一个刷新会以为复制没成功。
         if m.command && key(egui::Key::R) {
-            self.load_ledger();
             self.load_all();
             return;
         }
@@ -5110,7 +4023,13 @@ impl App {
             self.set_active(next);
             return;
         }
-        // Alt+← / Alt+→：跟浏览器同一套（Linux 桌面上这个组合也被文件管理器通用）
+        // Ctrl+L / Alt+D：资源管理器同一套，直接编辑地址栏。
+        if (m.command && key(egui::Key::L)) || (m.alt && key(egui::Key::D)) {
+            let pane = self.pane(self.active);
+            pane.addr_focus = true;
+            pane.input = pane.cwd.display().to_string();
+            return;
+        }        // Alt+← / Alt+→：跟浏览器同一套（Linux 桌面上这个组合也被文件管理器通用）
         if m.alt && key(egui::Key::ArrowLeft) {
             let s = self.active;
             self.go_hist(s, -1);
@@ -5407,6 +4326,149 @@ fn crumb_bar(ui: &mut Ui, cwd: &Path, width: f32, height: f32) -> Option<PathBuf
     hit
 }
 
+fn crumb_label(p: &Path, is_root: bool) -> String {
+    if is_root {
+        return shell_icons::display_name(p).unwrap_or_else(|| p.display().to_string());
+    }
+    p.file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.display().to_string())
+}
+
+/// 资源管理器风格的地址栏面包屑：每一级带系统图标，级间是 chevron，
+/// 悬停给浅色底，点空白处进入编辑。
+fn explorer_crumb_bar(
+    ui: &mut Ui,
+    cwd: &Path,
+    width: f32,
+    height: f32,
+    icons: &mut svg_icons::Icons,
+) -> (Option<PathBuf>, bool) {
+    const ICON: f32 = 14.0;
+    const CHEV: f32 = 8.0;
+    const GAP: f32 = 4.0;
+    let (row, row_resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let font = egui::FontId::proportional(12.0);
+    let mut x = row.left();
+    let mut hit: Option<PathBuf> = None;
+    let forced = std::env::var("SKYARC_CRUMB_HOVER")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok());
+
+    let mut chain: Vec<PathBuf> = cwd.ancestors().map(|p| p.to_path_buf()).collect();
+    chain.reverse();
+    for (i, seg_path) in chain.iter().enumerate() {
+        let label = crumb_label(seg_path, i == 0);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.clone(), font.clone(), theme::DIM);
+        let item_w = ICON + GAP + galley.size().x;
+        let has_next = i + 1 < chain.len();
+        let chev_w = if has_next { CHEV + GAP * 2.0 } else { 0.0 };
+        if x + item_w + chev_w > row.right() - 2.0 {
+            break;
+        }
+        let item = egui::Rect::from_min_size(pos2(x, row.top()), vec2(item_w, row.height()));
+        let hovered = forced == Some(i)
+            || ui
+                .ctx()
+                .pointer_hover_pos()
+                .map(|p| item.contains(p))
+                .unwrap_or(false);
+        if hovered {
+            ui.painter().rect_filled(
+                item.expand2(vec2(3.0, 1.0)),
+                egui::CornerRadius::same(3),
+                theme::HOVER,
+            );
+        }
+        let icon_rect = egui::Rect::from_center_size(
+            pos2(x + ICON * 0.5, row.center().y),
+            vec2(ICON, ICON),
+        );
+        if !shell_icons::paint(ui.painter(), ui.ctx(), seg_path, true, icon_rect) {
+            svg_icons::paint(
+                ui.painter(),
+                ui.ctx(),
+                icons,
+                "folder",
+                icon_rect,
+                theme::FAINT,
+            );
+        }
+        let col = if hovered { theme::TEXT } else { theme::DIM };
+        let galley = ui.painter().layout_no_wrap(label, font.clone(), col);
+        let ty = row.center().y - galley.size().y * 0.5;
+        ui.painter()
+            .galley(pos2(x + ICON + GAP, ty), galley, col);
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            if row_resp.clicked() {
+                hit = Some(seg_path.clone());
+            }
+        }
+        x += item_w;
+        if has_next {
+            let chev_rect = egui::Rect::from_center_size(
+                pos2(x + GAP + CHEV * 0.5, row.center().y),
+                vec2(CHEV, CHEV),
+            );
+            svg_icons::paint(
+                ui.painter(),
+                ui.ctx(),
+                icons,
+                "chevron-right",
+                chev_rect,
+                theme::FAINT,
+            );
+            x += GAP * 2.0 + CHEV;
+        }
+    }
+
+    let edit = row_resp.clicked() && hit.is_none();
+    (hit, edit)
+}
+/// 下拉菜单里的一行位置：系统图标 + 资源管理器风格文字。
+fn menu_location_row(
+    ui: &mut Ui,
+    icons: &mut svg_icons::Icons,
+    path: &Path,
+    current: bool,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(
+            rect.shrink2(vec2(2.0, 1.0)),
+            egui::CornerRadius::same(3),
+            theme::HOVER,
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let icon_rect = egui::Rect::from_center_size(
+        pos2(rect.left() + 16.0, rect.center().y),
+        vec2(16.0, 16.0),
+    );
+    if !shell_icons::paint(ui.painter(), ui.ctx(), path, true, icon_rect) {
+        svg_icons::paint(
+            ui.painter(),
+            ui.ctx(),
+            icons,
+            "folder",
+            icon_rect,
+            theme::FAINT,
+        );
+    }
+    let label = shell_icons::display_name(path)
+        .unwrap_or_else(|| path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()));
+    ui.painter().text(
+        pos2(rect.left() + 32.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(12.0),
+        if current { theme::TEXT } else { theme::DIM },
+    );
+    resp.on_hover_text(path.display().to_string()).clicked()
+}
 /// 画终端内容并处理键盘。
 ///
 /// 先把屏幕快照成若干行再绘制：`screen()` 借的是 parser，
@@ -5657,24 +4719,15 @@ fn pane_ui(
                     // 父布局是 right_to_left，这里必须显式翻回来，
                     // 否则图标会跑到输入框右边、整组变成镜像。
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        let (ir, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                        svg_icons::paint(
-                            ui.painter(),
-                            ui.ctx(),
-                            icons,
-                            "folder",
-                            ir,
-                            theme::FAINT,
-                        );
-                        ui.add_space(3.0);
-                        // Frame 内有 8+8 内边距，加图标 14 与间隙 3
-                        // 给下拉留出 18：它现在是输入框内部的一部分，
-                        // 不再是旁边的一个独立按钮。
-                        let field_w = (fw - 33.0 - 18.0).max(40.0);
+                        // Frame 内有 8+8 内边距；右侧给下拉留 18。
+                        let field_w = (fw - 16.0 - 18.0).max(40.0);
                         let te_id = ui.make_persistent_id("addr_edit");
                         let mut want_edit = false;
 
                         if pane.addr_focus {
+                            if !ui.memory(|m| m.has_focus(te_id)) {
+                                ui.memory_mut(|m| m.request_focus(te_id));
+                            }
                             let resp = ui.add_sized(
                                 [field_w, 18.0],
                                 egui::TextEdit::singleline(&mut pane.input)
@@ -5696,95 +4749,13 @@ fn pane_ui(
                                 pane.addr_focus = false;
                             }
                         } else {
-                            // —— 面包屑：每一级都能点 ——
-                            //
-                            // 不聚焦时把路径画成分段可点的样子，聚焦时才是输入框。
-                            // 浏览器地址栏就是这么做的：读的时候它是「位置」，
-                            // 点一下才变成「可编辑的字符串」。
-                            //
-                            // 以前整条永远是个输入框：想跳到上两级，只能去按「上一级」
-                            // 按两下，或者手动删掉路径尾巴——两件都比点一下麻烦。
-                            let (row, row_resp) =
-                                ui.allocate_exact_size(vec2(field_w, 18.0), Sense::click());
-                            let font = egui::FontId::monospace(11.5);
-                            let mut x = row.left();
-                            let mut chain: Vec<PathBuf> =
-                                pane.cwd.ancestors().map(|p| p.to_path_buf()).collect();
-                            chain.reverse();
-                            for (i, seg_path) in chain.iter().enumerate() {
-                                let is_cur = *seg_path == pane.cwd;
-                                let txt = crumb_text(seg_path, i == 0);
-                                let galley = ui.painter().layout_no_wrap(
-                                    txt.clone(),
-                                    font.clone(),
-                                    theme::DIM,
-                                );
-                                let w = galley.size().x;
-                                // 放不下就截断：宁可少显示几级，也不要溢出到下拉箭头下面
-                                if x + w > row.right() - 4.0 {
-                                    break;
-                                }
-                                let seg = egui::Rect::from_min_size(
-                                    pos2(x, row.top()),
-                                    vec2(w, row.height()),
-                                );
-                                // 命中测试自己做：这一段要不要被点，取决于指针在不在它上面
-                                // SKYARC_CRUMB_HOVER=2 把第 2 段冻成悬停态：
-                                // 悬停效果没法靠鼠标自动截，得有个能让它常驻的旋钮。
-                                let forced = std::env::var("SKYARC_CRUMB_HOVER")
-                                    .ok()
-                                    .and_then(|s| s.parse::<usize>().ok());
-                                let hovered = forced == Some(i)
-                                    || ui
-                                        .ctx()
-                                        .pointer_hover_pos()
-                                        .map(|p| seg.contains(p))
-                                        .unwrap_or(false);
-                                // 灰度三层，不用底色：
-                                //   普通级 FAINT  —— 路径是参照物，不该抢视线
-                                //   当前级 DIM    —— 比普通级亮一档，不用悬停就知道自己在哪
-                                //   悬停   TEXT   —— 只有指针真的在它上面才亮，加一条下划线
-                                //
-                                // 以前悬停是整块底色。底色在深色主题里是一团比文字宽两圈的方块，
-                                // 一排字里突然出现一块，看着像选中而不是「可点」。
-                                // 下划线只占文字宽度，和字贴在一起，更像「这是个链接」。
-                                let col = if hovered {
-                                    theme::TEXT
-                                } else if is_cur {
-                                    theme::DIM
-                                } else {
-                                    theme::FAINT
-                                };
-                                let galley = ui.painter().layout_no_wrap(txt, font.clone(), col);
-                                let ty = row.center().y - galley.size().y * 0.5;
-                                ui.painter().galley(pos2(x, ty), galley.clone(), col);
-                                if hovered {
-                                    // 贴在文字下沿两像素处，宽度就是这一段的宽度
-                                    let uy = ty + galley.size().y - 1.0;
-                                    ui.painter().line_segment(
-                                        [pos2(x, uy), pos2(x + w - 1.0, uy)],
-                                        egui::Stroke::new(1.0, theme::TEXT),
-                                    );
-                                }
-                                if hovered && !is_cur {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                    if row_resp.clicked() {
-                                        out.nav = Some(seg_path.clone());
-                                    }
-                                }
-                                x += w;
+                            let (nav, edit) =
+                                explorer_crumb_bar(ui, &pane.cwd, field_w, 18.0, icons);
+                            if let Some(p) = nav {
+                                out.nav = Some(p);
                             }
-
-                            // 点在面包屑的空白处 = 想改地址
-                            if row_resp.clicked() {
-                                let on_seg = ui
-                                    .ctx()
-                                    .pointer_hover_pos()
-                                    .map(|p| p.x < x && p.y >= row.top() && p.y <= row.bottom())
-                                    .unwrap_or(false);
-                                if !on_seg {
-                                    want_edit = true;
-                                }
+                            if edit {
+                                want_edit = true;
                             }
                         }
                         if want_edit {
@@ -5828,139 +4799,52 @@ fn pane_ui(
                 popup = popup.open(true);
             }
             popup.show(|ui| {
-                ui.set_min_width(220.0);
-
-                // Windows 上先列别的磁盘：父级链最多到 C:\ 就停了，
-                // 没有这一栏就永远切不到 D 盘。
-                let others: Vec<PathBuf> = drives()
-                    .into_iter()
-                    .filter(|d| !pane.cwd.starts_with(d))
-                    .collect();
-                if !others.is_empty() {
-                    ui.label(
-                        RichText::new("其它磁盘")
-                            .size(10.0)
-                            .color(theme::FAINT),
-                    );
-                    for d in others {
-                        let label = d.display().to_string();
-                        let r = ui.add(
-                            egui::Button::new(
-                                RichText::new(&label).size(11.5).color(theme::DIM),
-                            )
-                            .frame(false),
-                        );
-                        if r.clicked() {
-                            out.nav = Some(d);
-                            ui.close();
+                ui.set_min_width(260.0);
+                ui.set_max_width(360.0);
+                let mut picked: Option<PathBuf> = None;
+                egui::ScrollArea::vertical()
+                    .max_height(420.0)
+                    .show(ui, |ui| {
+                        // 资源管理器地址栏下拉首先给「最近使用」。
+                        let mut seen = std::collections::HashSet::new();
+                        let recents: Vec<PathBuf> = pane
+                            .history
+                            .iter()
+                            .rev()
+                            .cloned()
+                            .filter(|p| seen.insert(p.clone()))
+                            .collect();
+                        if !recents.is_empty() {
+                            ui.label(
+                                RichText::new("最近使用").size(10.0).color(theme::FAINT),
+                            );
+                            for p in recents.into_iter().take(12) {
+                                if menu_location_row(ui, icons, &p, p == pane.cwd) {
+                                    picked = Some(p);
+                                }
+                            }
                         }
-                    }
-                    ui.separator();
-                }
 
-                let mut chain: Vec<PathBuf> =
-                    pane.cwd.ancestors().map(|p| p.to_path_buf()).collect();
-                chain.reverse();
-                for (i, p) in chain.into_iter().enumerate() {
-                    // 根目录没有文件名，直接写 /；其余写名字，tooltip 给完整路径
-                    let label = p
-                        .file_name()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| p.display().to_string());
-                    // 缩进一级 = 深一层，一眼看得出层级
-                    let text = format!("{}{}", "    ".repeat(i), label);
-                    let cur = p == pane.cwd;
-                    let r = ui.add(
-                        egui::Button::new(RichText::new(text).size(11.5).color(if cur {
-                            theme::TEXT
-                        } else {
-                            theme::DIM
-                        }))
-                        .frame(false)
-                        .selected(cur),
-                    );
-                    if r.on_hover_text(p.display().to_string()).clicked() && !cur {
-                        out.nav = Some(p);
-                        ui.close();
-                    }
-                }
-
-                // —— 此目录下的文件夹 ——
-                //
-                // 规矩（和终端里 ll 的口径一致）：
-                //   只列**目录**，不列文件——这是导航，不是文件列表
-                //   只列直接子项，不递归
-                //   按名字升序，大小写不敏感（和主列表同一套）
-                //   遵循「显示隐藏文件」那个开关
-                //   封顶 200 条：/usr 底下几百个目录，不封顶就把弹窗撑成一整屏
-                //
-                // 为什么必须有这一栏：在 `/` 上点下拉，如果只列祖先链，
-                // 那链就只有它自己一条——点了个寂寞。下拉的价值一半在「往回跳」，
-                // 另一半在「往旁边走」，后者以前是缺的。
-                let mut subs: Vec<PathBuf> = std::fs::read_dir(&pane.cwd)
-                    .map(|rd| {
-                        rd.flatten()
-                            // 用 path().is_dir() 而不是 file_type().is_dir()：
-                            // 后者对符号链接返回 false，于是 /bin → /usr/bin、
-                            // /lib → /usr/lib 这些在根目录的下拉里会消失，
-                            // 而主列表里明明有。两处不一致，用户会以为下拉漏了东西。
-                            // 只列直接子项、不递归，所以跟链接没有环的风险。
-                            .filter(|e| e.path().is_dir())
-                            .map(|e| e.path())
-                            .filter(|p| {
-                                f.show_hidden
-                                    || !p
-                                        .file_name()
-                                        .map(|n| n.to_string_lossy().starts_with('.'))
-                                        .unwrap_or(false)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                subs.sort_by_key(|p| {
-                    p.file_name()
-                        .map(|n| n.to_string_lossy().to_lowercase())
-                        .unwrap_or_default()
-                });
-
-                if !subs.is_empty() {
-                    ui.separator();
-                    ui.label(
-                        RichText::new(format!("此目录下的文件夹 · {}", subs.len()))
-                            .size(10.0)
-                            .color(theme::FAINT),
-                    );
-                    const SUB_LIMIT: usize = 200;
-                    for sp in subs.iter().take(SUB_LIMIT) {
-                        let name = sp
-                            .file_name()
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        let r = ui.add(
-                            egui::Button::new(
-                                RichText::new(format!("    {name}"))
-                                    .size(11.5)
-                                    .color(theme::DIM),
-                            )
-                            .frame(false),
-                        );
-                        if r.on_hover_text(sp.display().to_string()).clicked() {
-                            out.nav = Some(sp.clone());
-                            ui.close();
+                        let ds = drives();
+                        if !ds.is_empty() {
+                            if !seen.is_empty() {
+                                ui.separator();
+                            }
+                            ui.label(RichText::new("此电脑").size(10.0).color(theme::FAINT));
+                            for d in ds {
+                                if menu_location_row(ui, icons, &d, pane.cwd.starts_with(&d)) {
+                                    picked = Some(d);
+                                }
+                            }
                         }
-                    }
-                    if subs.len() > SUB_LIMIT {
-                        ui.label(
-                            RichText::new(format!(
-                                "    ……还有 {} 个（在地址栏里打字更快）",
-                                subs.len() - SUB_LIMIT
-                            ))
-                            .size(10.5)
-                            .color(theme::FAINT),
-                        );
-                    }
+                    });
+                if let Some(p) = picked {
+                    out.nav = Some(p);
+                    ui.close();
                 }
             });
+
+                
             }
         });
     });
@@ -6104,20 +4988,12 @@ fn pane_ui(
                     } else if resp.hovered() {
                         painter.rect_filled(rect, 2.0, theme::ROW_HOVER);
                     }
-                    // 与工具栏同一套 Lucide 图标；类型决定画哪个，类型色决定什么颜色
+                    // 文件/文件夹用 Windows 系统图标；取不到才回退 Lucide
                     let icon_rect = egui::Rect::from_center_size(
                         rect.left_center() + vec2(13.0, 0.0),
                         vec2(14.0, 14.0),
                     );
                     paint_kind(ui.painter(), ui.ctx(), icons, icon_rect, &e.path, e.is_dir, e.kind);
-                    // 被记账碰过的，在图标右上角点一个小点（不占位、不用颜色）
-                    if e.touches > 0 && !e.is_dir {
-                        painter.circle_filled(
-                            icon_rect.right_top() + vec2(0.0, 0.0),
-                            2.0,
-                            theme::FAINT,
-                        );
-                    }
                     let name_max = (width - COL_SIZE - COL_TIME - 40.0).max(50.0);
                     painter.text(
                         rect.left_center() + vec2(NAME_INDENT, 0.0),
@@ -6521,9 +5397,8 @@ mod tests {
             (PaneLayout::One, 1),
             (PaneLayout::Two, 2),
             (PaneLayout::Three, 3),
-            (PaneLayout::Four, 4),
         ] {
-            let rs = layout_rects(layout, area, 0.42, 0.66, 0.5, 0.5, gap, &snap);
+            let rs = layout_rects(layout, area, 0.42, 0.66, gap, &snap);
             assert_eq!(rs.len(), want, "{layout:?} 栏数不对");
 
             for (i, r) in rs.iter().enumerate() {
@@ -6552,26 +5427,7 @@ mod tests {
             }
         }
 
-        // 田字：左右两列宽度相同、上下两行高度相同，且加起来正好铺满
-        let rs = layout_rects(PaneLayout::Four, area, 0.5, 0.5, 0.5, 0.5, gap, &snap);
-        assert!((rs[0].width() - rs[2].width()).abs() < 0.01, "左右两列不等宽");
-        assert!((rs[0].height() - rs[1].height()).abs() < 0.01, "上下两行不等高");
-        let total_w: f32 = rs[0].width() + rs[2].width() + gap;
-        assert!((total_w - area.width()).abs() < 0.01, "四栏没铺满宽度");
-
-        // 左右两列的横线各自独立：左边拉到 0.3、右边留在 0.7，
-        // 上格高度就该各不相同，而两列的总高仍然一样（都铺满）
-        let rs2 = layout_rects(PaneLayout::Four, area, 0.5, 0.5, 0.3, 0.7, gap, &snap);
-        assert!(
-            (rs2[0].height() - rs2[2].height()).abs() > 1.0,
-            "左右两列的横线停在了同一高度——那就是一条线，不是各拖各的"
-        );
-        assert!(
-            (rs2[0].height() + rs2[1].height() - (rs2[2].height() + rs2[3].height())).abs() < 0.01,
-            "两列总高不一样，有一列没铺满"
-        );
     }
-
     /// 拖拽/粘贴共用的搬运逻辑。测的是「文件真的动了吗」，
     /// 不是「函数返回了 1」——返回 1 但文件没动才是最难查的那种坏。
     /// 撤销是危险操作：测「文件真的回去了吗」，不是「返回了 1」。
@@ -6875,8 +5731,8 @@ fn paint_kind(
 /// 拖回自己那栏取消（同目录移动没有意义，只会生出「副本」）；
 /// 其余按指针在哪块矩形里算。
 fn drop_target(pos: egui::Pos2, rects: &[egui::Rect], from: usize) -> Option<usize> {
-    // 落在哪一栏就是哪一栏。写死两个分支的话，三栏、田字里
-    // 第三第四栏永远接不到文件——拖过去会静默什么都不发生。
+    // 落在哪一栏就是哪一栏。写死两个分支的话，三栏里
+    // 第三栏永远接不到文件——拖过去会静默什么都不发生。
     let to = rects.iter().position(|r| r.contains(pos))?;
     if to == from {
         None

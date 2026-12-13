@@ -21,24 +21,18 @@ Windows 上迁移时逐个确认默认值、路径语义和是否需要改为 `%
 | `SKYARC_DEBUG_BOOT` | crates/gui/src/main.rs |
 | `SKYARC_DEBUG_DPI` | crates/gui/src/main.rs |
 | `SKYARC_DEBUG_DRAG` | crates/gui/src/main.rs |
-| `SKYARC_DEBUG_FACTS` | crates/gui/src/main.rs |
 | `SKYARC_DEBUG_FID` | crates/probe/src/fanotify.rs |
 | `SKYARC_DEBUG_FOOT` | crates/gui/src/main.rs |
-| `SKYARC_DEBUG_ORIGIN` | crates/gui/src/main.rs |
 | `SKYARC_DEBUG_TX` | crates/gui/src/transfer.rs |
 | `SKYARC_FILTER` | crates/gui/src/main.rs |
 | `SKYARC_FRAME_LOG` | crates/gui/src/main.rs |
 | `SKYARC_LAYOUT` | crates/gui/src/main.rs |
-| `SKYARC_LEDGER` | crates/gui/src/main.rs, crates/mcp/src/main.rs |
-| `SKYARC_LEDGER_DIR` | crates/cli/src/ledger_cmds.rs, crates/gui/src/main.rs, crates/mcp/src/main.rs |
 | `SKYARC_MARKS` | crates/gui/src/main.rs |
 | `SKYARC_MARQUEE` | crates/gui/src/main.rs |
 | `SKYARC_NO_DEDUP` | crates/cli/src/bin/skyarc-collect.rs |
 | `SKYARC_QA_KEY` | crates/gui/src/main.rs |
 | `SKYARC_QA_XFER` | crates/gui/src/main.rs |
 | `SKYARC_QUERY` | crates/gui/src/main.rs |
-| `SKYARC_REC_PANEL` | crates/gui/src/main.rs |
-| `SKYARC_REC_SCOPE_EDIT` | crates/gui/src/main.rs |
 | `SKYARC_SCREENSHOT` | crates/gui/src/main.rs |
 | `SKYARC_SELECT` | crates/gui/src/main.rs |
 | `SKYARC_SHOT_FRAMES` | crates/gui/src/main.rs |

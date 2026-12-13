@@ -3835,7 +3835,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "skyarchive",
- "skyarchive-ledger",
  "skyarchive-transfer",
  "trash",
  "tray-icon",

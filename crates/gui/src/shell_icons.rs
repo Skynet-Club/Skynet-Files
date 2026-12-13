@@ -31,6 +31,50 @@ pub fn paint(
     true
 }
 
+#[cfg(windows)]
+pub fn display_name(path: &Path) -> Option<String> {
+
+    use std::mem::{size_of, zeroed};
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
+    use windows_sys::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_DISPLAYNAME};
+
+    let w: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut info: SHFILEINFOW = unsafe { zeroed() };
+    let got = unsafe {
+        SHGetFileInfoW(
+            w.as_ptr(),
+            FILE_ATTRIBUTE_NORMAL,
+            &mut info,
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_DISPLAYNAME,
+        )
+    };
+    if got == 0 {
+        return None;
+    }
+    let len = info
+        .szDisplayName
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(info.szDisplayName.len());
+    let s = String::from_utf16_lossy(&info.szDisplayName[..len]);
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn display_name(_path: &Path) -> Option<String> {
+    None
+}
+
 #[cfg(not(windows))]
 pub fn paint(
     _painter: &egui::Painter,

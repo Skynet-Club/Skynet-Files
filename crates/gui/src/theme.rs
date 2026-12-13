@@ -78,7 +78,7 @@ pub const WARN: Color32 = Color32::from_rgb(0xe8, 0xb0, 0x46);
 pub const DANGER: Color32 = Color32::from_rgb(0xec, 0x5b, 0x62);
 // —— 文件类型色 ——
 //
-// 和来源色（系统/个人/软件包/AI）不是一套东西，也不冲突：
+// 和来源色（系统/个人/软件包）不是一套东西，也不冲突：
 //   来源色说的是「这文件从哪来」，画在名字上；
 //   类型色说的是「这文件是什么」，画在图标上。
 // 两套都低饱和——深色底上要一眼能分，但不能比内容还抢眼。
@@ -93,15 +93,11 @@ pub const TYPE_IMAGE: Color32 = Color32::from_rgb(0x8f, 0xa8, 0xb8);
 pub const TYPE_AUDIO: Color32 = Color32::from_rgb(0xa8, 0x8f, 0xc0);
 pub const TYPE_VIDEO: Color32 = Color32::from_rgb(0xb0, 0x86, 0x9a);
 
-/// AI 文件：agent 创建的。淡紫——和琥珀（系统）、绿（个人）、蓝（软件包）
-/// 在深色底上都分得开，又不像荧光色那样抢眼。
-pub const AI: Color32 = Color32::from_rgb(0xa9, 0x8b, 0xe8);
-
 // —— 终端 ANSI 调色板 ——
 //
 // 为什么不用 `Color32::RED` 那种纯色：纯红纯绿在 #1e 底上是荧光，
 // 一行 `ls --color` 出来像警报。这组取 Tokyo Night 的色相但压了饱和度，
-// 和界面其它部分（AI 紫、系统琥珀）同处一个亮度区间，
+// 和界面其它部分（系统琥珀、个人绿）同处一个亮度区间，
 // 终端有颜色，但不抢内容的注意力。
 //
 // 顺序是 ANSI 规定的，不能改：0-7 是基本色，8-15 是它们的「亮」版。

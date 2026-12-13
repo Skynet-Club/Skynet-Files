@@ -40,7 +40,7 @@ pub fn log(msg: &str) {
     }
 }
 
-/// 数据目录，和 main.rs 的 ledger_dir() 同一个语义。
+/// 数据目录，和 main.rs 的 data_dir() 同一个语义。
 fn data_dir() -> std::path::PathBuf {
     #[cfg(windows)]
     {
@@ -63,6 +63,16 @@ use std::sync::mpsc::{channel, Receiver};
 
 use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 
+fn find_in_path(name: &str) -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let p = dir.join(name);
+        if p.is_file() {
+            return Some(p.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
 /// 该起哪个 shell。
 ///
 /// Unix 认 `$SHELL`；Windows 认不到那个变量，只能按「装了哪个就用哪个」的顺序试。
@@ -86,29 +96,10 @@ fn default_shell(override_shell: Option<&str>) -> String {
     }
     #[cfg(windows)]
     {
-        // Windows 上默认用 cmd.exe，**不是 PowerShell**。
-        //
-        // 不是因为 cmd 更好，是因为它一定在：%COMSPEC% 从 NT 时代起就
-        // 指向一个存在的命令解释器。而 PowerShell 7 可能没装，
-        // 5.1 要加载 profile（500ms~2s）、可能被组策略的执行策略拦住、
-        // 且它不吐 ANSI（终端里没有颜色）。
-        //
-        // 一个文件管理器按 F4 等两秒才出提示符，用户的结论是「坏了」。
-        // 宁可给他一个秒开、朴素、一定能用的 cmd。
-        //
-        // 想用 PowerShell 的可以用 SKYARC_TERM_SHELL 指定，或者直接
-        // 在 cmd 里敲 powershell / pwsh——那也是一条正常的路。
-        //
-        // 中文不会因此乱码：ConPTY 的输出流本身就是 UTF-8，
-        // 控制台代码页影响的是程序怎么理解控制台，不影响送出来的字节。
+        // Windows 默认用 PowerShell：优先 PowerShell 7，其次系统自带 5.1，
+        // 最后才退到 cmd.exe。用户按 F4 想要的是「能干活」，不是「最保险」。
         let sep = std::path::MAIN_SEPARATOR;
-
-        // 先把这台机器上有什么记下来。排查「终端不能用」时，
-        // 最想知道的是「到底有没有 PowerShell、我们为什么没选它」。
         let mut cands: Vec<String> = Vec::new();
-        if let Ok(c) = std::env::var("COMSPEC") {
-            cands.push(c);
-        }
         if let Ok(pf) = std::env::var("ProgramFiles") {
             cands.push(format!("{pf}{sep}PowerShell{sep}7{sep}pwsh.exe"));
         }
@@ -121,8 +112,15 @@ fn default_shell(override_shell: Option<&str>) -> String {
         cands.push(format!(
             "{sys_root}{sep}System32{sep}WindowsPowerShell{sep}v1.0{sep}powershell.exe"
         ));
-        cands.push("pwsh.exe".to_string());
-        cands.push("powershell.exe".to_string());
+        if let Some(p) = find_in_path("pwsh.exe") {
+            cands.push(p);
+        }
+        if let Some(p) = find_in_path("powershell.exe") {
+            cands.push(p);
+        }
+        if let Ok(c) = std::env::var("COMSPEC") {
+            cands.push(c);
+        }
         cands.push("cmd.exe".to_string());
 
         log("── 这台机器上的 shell ──");
@@ -131,12 +129,13 @@ fn default_shell(override_shell: Option<&str>) -> String {
             let exists = !has_path || std::path::Path::new(c).exists();
             log(&format!("  {}  {}", if exists { "有" } else { "无" }, c));
         }
-
-        // 真正选谁：COMSPEC 优先，拿不到就 cmd.exe。
-        // COMSPEC 是一个绝对路径，不依赖 PATH。
-        let c = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string());
-        log(&format!("选定：{c}（默认 cmd；要 PowerShell 就设 SKYARC_TERM_SHELL）"));
-        return c;
+        let chosen = cands
+            .iter()
+            .find(|c| !c.contains(sep) || std::path::Path::new(c).exists())
+            .cloned()
+            .unwrap_or_else(|| std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into()));
+        log(&format!("选定：{chosen}"));
+        return chosen;
     }
     
 #[cfg(not(windows))]
@@ -156,6 +155,10 @@ pub struct Term {
     pub dir: PathBuf,
     /// 上一次同步给 pty 的尺寸，避免每帧都 resize。
     size: (u16, u16),
+    /// 当前 shell 是不是 PowerShell。
+    is_powershell: bool,
+    /// 跨 chunk 的 DSR/DA 探测尾巴。
+    probe_tail: Vec<u8>,
 }
 
 impl Term {
@@ -221,7 +224,15 @@ impl Term {
 
         let shell = default_shell(shell);
         log(&format!("选定的 shell：{shell}"));
+        let is_powershell = {
+            let s = shell.to_ascii_lowercase();
+            s.contains("powershell") || s.contains("pwsh")
+        };
         let mut cmd = CommandBuilder::new(&shell);
+        if is_powershell {
+            // 不要横幅；提示符立刻可用。
+            cmd.arg("-NoLogo");
+        }
         cmd.cwd(dir);
         // 告诉对方自己有 256 色能力；程序会因此少吐一些降级控制序列。
         cmd.env("TERM", "xterm-256color");
@@ -288,13 +299,36 @@ impl Term {
             open: true,
             dir: dir.to_path_buf(),
             size: (rows, cols),
+            is_powershell,
+            probe_tail: Vec::new(),
         })
     }
 
     /// 每帧调用：把这段时间收到的输出喂给解析器。非阻塞。
     pub fn pump(&mut self) {
+        let mut want_dsr = false;
+        let mut want_status = false;
         while let Ok(chunk) = self.rx.try_recv() {
+            let mut probe = std::mem::take(&mut self.probe_tail);
+            probe.extend_from_slice(&chunk);
+            if probe.windows(4).any(|w| w == b"\x1b[6n") {
+                want_dsr = true;
+            }
+            if probe.windows(4).any(|w| w == b"\x1b[5n") {
+                want_status = true;
+            }
+            let keep = probe.len().saturating_sub(3);
+            self.probe_tail = probe[keep..].to_vec();
             self.parser.process(&chunk);
+        }
+        if want_status {
+            self.send(b"\x1b[0n");
+        }
+        if want_dsr {
+            // Windows PowerShell 5.1 启动时会发 ESC[6n 等光标位置；
+            // 不回它，PowerShell 就一直等，界面看起来就是空终端。
+            let (row, col) = self.parser.screen().cursor_position();
+            self.send(format!("\x1b[{};{}R", row + 1, col + 1).as_bytes());
         }
     }
 
@@ -308,18 +342,16 @@ impl Term {
     /// 让终端进入某个目录。只发 `cd`，不重启 shell —— 重启会丢掉历史和环境变量。
     pub fn cd(&mut self, dir: &Path) {
         let s = dir.to_string_lossy();
-        // 引号规则两个平台不一样，不能共用一句。
-        //
-        // POSIX：单引号里要嵌单引号，写成 '\''（关引号-转义-再开引号）。
-        // PowerShell：单引号里嵌单引号，写成 ''（两个单引号）。
-        // 用错了不会报语法错，只会 cd 到一个截断的路径——而 cd 失败时
-        // 终端还停在原地，用户看到的是「点了面包屑没反应」。
         let line = {
             #[cfg(windows)]
             {
-                // Set-Location -LiteralPath 把整串当字面路径，
-                // 不用管通配符和转义，比 cd 稳。
-                format!("Set-Location -LiteralPath '{}'\r", s.replace('\'', "''"))
+                if self.is_powershell {
+                    // PowerShell：Set-Location -LiteralPath 把整串当字面路径。
+                    format!("Set-Location -LiteralPath '{}'\r", s.replace('\'', "''"))
+                } else {
+                    // cmd.exe：cd /d 才能跨盘符。
+                    format!("cd /d \"{}\"\r", s)
+                }
             }
             #[cfg(not(windows))]
             {
@@ -329,7 +361,6 @@ impl Term {
         self.send(line.as_bytes());
         self.dir = dir.to_path_buf();
     }
-
     pub fn resize(&mut self, rows: u16, cols: u16) {
         let rows = rows.max(3);
         let cols = cols.max(20);
@@ -372,5 +403,38 @@ fn panic_msg(p: &Box<dyn std::any::Any + Send>) -> String {
         s.clone()
     } else {
         "未知的 panic".to_string()
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn default_shell_is_powershell() {
+        let s = default_shell(None).to_ascii_lowercase();
+        assert!(
+            s.contains("powershell") || s.contains("pwsh"),
+            "默认 shell 仍然是 {s}"
+        );
+    }
+
+    #[test]
+    fn powershell_terminal_runs_command() {
+        let mut t = Term::spawn(&std::env::temp_dir(), 24, 80).expect("起不了终端");
+        t.send(b"Write-Output SKYARC_TERM_OK\r");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            t.pump();
+            let screen = t.parser.screen().contents();
+            if screen.contains("SKYARC_TERM_OK") {
+                return;
+            }
+            if Instant::now() >= deadline {
+                panic!("PowerShell 没有回显；屏幕内容：{screen:?}");
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
