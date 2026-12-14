@@ -934,7 +934,10 @@ fn build_plan(src: &Path, dst: &Path, plan: &mut Plan, cancel: &AtomicBool) -> i
     }
     if smd.is_dir() {
         plan.dirs.push(dst.to_path_buf());
-        for entry in fs::read_dir(src)? {
+        let rd = fs::read_dir(src).map_err(|e| {
+            io::Error::new(e.kind(), format!("读取目录 {} 失败：{e}", src.display()))
+        })?;
+        for entry in rd {
             let entry = entry?;
             build_plan(&entry.path(), &dst.join(entry.file_name()), plan, cancel)?;
         }
@@ -971,7 +974,9 @@ pub fn copy_path_parallel(
 
     let Plan { dirs, files, links } = plan;
     for d in &dirs {
-        fs::create_dir_all(d)?;
+        fs::create_dir_all(d).map_err(|e| {
+            io::Error::new(e.kind(), format!("创建目录 {} 失败：{e}", d.display()))
+        })?;
     }
 
     let total_size: u64 = files.iter().map(|f| f.size).sum();

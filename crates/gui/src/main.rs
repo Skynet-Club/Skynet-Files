@@ -32,7 +32,6 @@
 //! 5. 界面上不出现「账本」「事件」「哈希链」这类内部词。
 
 mod bg;
-mod icons;
 mod platform;
 mod shell_icons;
 mod shell_menu;
@@ -227,7 +226,6 @@ struct Entry {
     size: u64,
     modified: Option<std::time::SystemTime>,
     /// 文件类型（按扩展名）。构造目录列表时算一次，不每帧重算。
-    kind: icons::FileKind,
     origin: Origin,
     hidden: bool,
 }
@@ -264,6 +262,9 @@ struct Pane {
     /// 放在窗格里而不是 App 上，是因为每个窗格各框各的——
     /// 左边框着的时候右边还在正常浏览。
     marquee: Option<(egui::Pos2, egui::Pos2)>,
+    /// 排序键：名称 / 大小 / 修改时间。目录始终在文件前面。
+    sort: SortKey,
+    sort_desc: bool,
 }
 
 impl Pane {
@@ -282,8 +283,39 @@ impl Pane {
             hist_pos: 0,
             view: ViewMode::Grid,
             marquee: None,
+            sort: SortKey::Name,
+            sort_desc: false,
         }
     }
+    /// 按当前排序键重排。目录始终在文件前面，
+    /// 和资源管理器一致；同值时按名称。
+    fn sort_entries(&mut self) {
+        let key = self.sort;
+        let desc = self.sort_desc;
+        self.entries.sort_by(|a, b| {
+            let dir = b.is_dir.cmp(&a.is_dir);
+            if dir != std::cmp::Ordering::Equal {
+                return dir;
+            }
+            let ord = match key {
+                SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                SortKey::Size => a
+                    .size
+                    .cmp(&b.size)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+                SortKey::Modified => a
+                    .modified
+                    .cmp(&b.modified)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            };
+            if desc {
+                ord.reverse()
+            } else {
+                ord
+            }
+        });
+    }
+
     /// 记一条历史。走新路径时，把游标后面的「未来」截掉——
     /// 跟浏览器一样：后退两次再点一个新目录，原来的「前进」就没了。
     fn push_hist(&mut self, p: PathBuf) {
@@ -323,7 +355,11 @@ impl Pane {
 
     /// 有没有东西可操作（光标或标记）。
     fn has_target(&self) -> bool {
-        !self.marks.is_empty() || self.cursor.is_some()
+        !self.marks.is_empty()
+            || self
+                .cursor
+                .and_then(|i| self.entries.get(i))
+                .is_some()
     }
 
     /// 点了某一行的第 i 项，带修饰键。
@@ -369,6 +405,130 @@ enum ViewMode {
     List,
     Grid,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SortKey {
+    Name,
+    Size,
+    Modified,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lang {
+    Zh,
+    En,
+}
+
+impl Lang {
+    fn toggle(self) -> Self {
+        match self {
+            Lang::Zh => Lang::En,
+            Lang::En => Lang::Zh,
+        }
+    }
+
+    fn t<'a>(self, zh: &'a str, en: &'a str) -> &'a str {
+        match self {
+            Lang::Zh => zh,
+            Lang::En => en,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Lang::Zh => "天网·文件管理器 · Skynet.Club",
+            Lang::En => "Skynet Files · Skynet.Club",
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Lang::Zh => "zh",
+            Lang::En => "en",
+        }
+    }
+
+    fn from_str(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("en") {
+            Lang::En
+        } else {
+            Lang::Zh
+        }
+    }
+}
+
+struct ShortcutItem {
+    keys: &'static str,
+    zh: &'static str,
+    en: &'static str,
+}
+
+struct ShortcutGroup {
+    zh: &'static str,
+    en: &'static str,
+    items: &'static [ShortcutItem],
+}
+
+static SHORTCUT_GROUPS: &[ShortcutGroup] = &[
+    ShortcutGroup {
+        zh: "文件操作",
+        en: "Files",
+        items: &[
+            ShortcutItem { keys: "Ctrl+C", zh: "复制", en: "Copy" },
+            ShortcutItem { keys: "Ctrl+X", zh: "剪切", en: "Cut" },
+            ShortcutItem { keys: "Ctrl+V", zh: "粘贴", en: "Paste" },
+            ShortcutItem { keys: "Ctrl+A", zh: "全选", en: "Select all" },
+            ShortcutItem { keys: "Ctrl+Z", zh: "撤销", en: "Undo" },
+            ShortcutItem { keys: "Delete", zh: "移入回收站", en: "Move to Recycle Bin" },
+            ShortcutItem { keys: "Shift+Delete", zh: "永久删除", en: "Delete permanently" },
+            ShortcutItem { keys: "F2", zh: "重命名", en: "Rename" },
+            ShortcutItem { keys: "Ctrl+Shift+N", zh: "新建文件夹", en: "New folder" },
+            ShortcutItem { keys: "Alt+Enter", zh: "属性", en: "Properties" },
+        ],
+    },
+    ShortcutGroup {
+        zh: "导航",
+        en: "Navigation",
+        items: &[
+            ShortcutItem { keys: "Enter", zh: "打开 / 进入目录", en: "Open / enter folder" },
+            ShortcutItem { keys: "Backspace / Alt+↑", zh: "上一级", en: "Up one level" },
+            ShortcutItem { keys: "Alt+← / Alt+→", zh: "后退 / 前进", en: "Back / forward" },
+            ShortcutItem { keys: "F4", zh: "聚焦地址栏", en: "Focus address bar" },
+            ShortcutItem { keys: "Ctrl+L / Alt+D", zh: "编辑地址栏", en: "Edit address bar" },
+            ShortcutItem { keys: "Home / End", zh: "第一项 / 最后一项", en: "First / last item" },
+            ShortcutItem { keys: "PageUp / PageDown", zh: "翻页", en: "Page up / down" },
+            ShortcutItem { keys: "A-Z", zh: "直接输入字母跳到匹配项", en: "Type to jump to a name" },
+        ],
+    },
+    ShortcutGroup {
+        zh: "视图",
+        en: "View",
+        items: &[
+            ShortcutItem { keys: "F5 / Ctrl+R", zh: "刷新", en: "Refresh" },
+            ShortcutItem { keys: "F6", zh: "切换窗格", en: "Switch pane" },
+            ShortcutItem { keys: "F11", zh: "全屏", en: "Fullscreen" },
+            ShortcutItem { keys: "F1", zh: "快捷键帮助", en: "Shortcut help" },
+            ShortcutItem { keys: "点击列头", zh: "按名称 / 大小 / 修改时间排序", en: "Click a column header to sort" },
+        ],
+    },
+    ShortcutGroup {
+        zh: "窗格搬运",
+        en: "Pane transfer",
+        items: &[
+            ShortcutItem { keys: "Ctrl+F5", zh: "复制到下一栏", en: "Copy to next pane" },
+            ShortcutItem { keys: "Ctrl+F6", zh: "移动到下一栏", en: "Move to next pane" },
+        ],
+    },
+    ShortcutGroup {
+        zh: "终端",
+        en: "Terminal",
+        items: &[
+            ShortcutItem { keys: "Ctrl+`", zh: "内嵌终端", en: "Embedded terminal" },
+            ShortcutItem { keys: "Ctrl+Shift+T", zh: "管理员终端", en: "Administrator terminal" },
+        ],
+    },
+];
+
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Filters {
@@ -467,6 +627,8 @@ struct VisKey {
     query: String,
     hidden: bool,
     recent: bool,
+    sort: SortKey,
+    sort_desc: bool,
     /// 目录内容版本号。换目录、刷新、搬完文件都会 +1——
     /// 只比条目数不行：从一个目录换到另一个「恰好也是 47 项」的目录，
     /// 搜索词又没变，缓存会给出上一个目录的结果。
@@ -489,6 +651,12 @@ struct App {
     filters: Filters,
     /// 模糊搜索词。空 = 不过滤。作用于两个窗格（工具栏是通栏的，语义就该是全局）。
     query: String,
+    /// 资源管理器式 type-ahead：连续敲字母跳到匹配的文件。
+    type_ahead: String,
+    type_ahead_at: std::time::Instant,
+    lang: Lang,
+    /// 快捷键帮助弹窗。
+    shortcuts_open: bool,
     /// 内嵌终端。None = 从没开过；Some 但 open=false = 收起来了，pty 还活着。
     term: Option<term::Term>,
     /// 第二个终端（2 窗模式）。None = 单窗。
@@ -515,7 +683,7 @@ struct App {
     /// PowerShell、或者 shell 在非常规位置）。让人自己选，比让他去设环境变量现实。
     term_shell: Option<String>,
     /// 终端起不来时的原因。`term` 是 None 但它有值时，
-    /// 面板照常出现、里面写清楚为什么——否则用户按 F4 什么都看不见，
+    /// 面板照常出现、里面写清楚为什么——否则用户按 Ctrl+` 什么都看不见，
     /// 只能得出「这个功能没做」。
     term_err: Option<String>,
     /// 2 窗时左栏占的宽度比例（0.15~0.85）。
@@ -574,6 +742,8 @@ struct App {
     /// 差一帧肉眼看不出来，比「这帧不改颜色、下帧才亮」的闪烁好。
     link_hot: bool,
     clip: Clip,
+    /// 写入系统剪贴板时的序号。剪切搬完后只清自己写的那一份。
+    clip_seq: Option<u32>,
     renaming: Option<Renaming>,
     perm: Option<PermDialog>,
     /// 操作结果提示：文字 + 是否出错 + 出现时刻。几秒后自己消失。
@@ -738,6 +908,10 @@ impl App {
             active: 0,
             filters: Filters::default(),
             query: String::new(),
+            type_ahead: String::new(),
+            type_ahead_at: std::time::Instant::now(),
+            lang: Lang::Zh,
+            shortcuts_open: false,
             term: None,
             term2: None,
             confirm_close: false,
@@ -777,6 +951,7 @@ impl App {
                 paths: Vec::new(),
                 cut: false,
             },
+            clip_seq: None,
             renaming: None,
             perm: None,
             notice: None,
@@ -850,6 +1025,13 @@ impl App {
                     _ => {}
                 }
             }
+        }
+        // QA 旋钮：SKYARC_LANG=en / SKYARC_SHORTCUTS=1。
+        if let Ok(v) = std::env::var("SKYARC_LANG") {
+            app.lang = Lang::from_str(&v);
+        }
+        if std::env::var("SKYARC_SHORTCUTS").is_ok() {
+            app.shortcuts_open = true;
         }
         // QA 旋钮：SKYARC_TERM=1 启动就开内嵌终端；SKYARC_TERM_CMD="ls" 再敲一条命令。
         // QA 旋钮：SKYARC_CONFIRM_CLOSE=1 直接把「有活干时关窗」那个框摆出来。
@@ -1026,10 +1208,14 @@ impl App {
             if alive.is_empty() {
                 return;
             }
-            match platform::copy_files_to_clipboard(&alive) {
+            match platform::copy_files_to_clipboard(&alive, false) {
                 // 单个文件就把名字说出来：用户刚点的是那一个，
                 // 「已复制 1 项」回答不了「我复制的是不是它」
-                Ok(()) => self.note_ok(clipboard_note(&alive)),
+                Ok(()) => {
+                    self.clip_seq = platform::clipboard_sequence();
+                    self.clip = Clip { paths: alive.clone(), cut: false };
+                    self.note_ok(clipboard_note(&alive));
+                }
                 Err(e) => self.note_err(format!("复制到剪贴板失败：{e}")),
             }
             return;
@@ -1115,7 +1301,6 @@ impl App {
             let origin = classify(&r.path);
             out.push(Entry {
                 hidden: r.hidden,
-                kind: icons::kind_of(&r.name, r.is_dir),
                 origin,
                 is_link: r.is_link,
                 name: r.name,
@@ -1128,14 +1313,10 @@ impl App {
         if let Some(e) = d.err {
             self.note_err(e);
         }
-        out.sort_by(|a, b| {
-            b.is_dir
-                .cmp(&a.is_dir)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
         self.entries_ver = self.entries_ver.wrapping_add(1);
         let pane = self.pane(d.side);
         pane.entries = out;
+        pane.sort_entries();
         pane.cursor = None;
         pane.marks.clear();
     }
@@ -1248,8 +1429,19 @@ impl App {
             return;
         }
         let n = p.len();
-        self.clip = Clip { paths: p, cut: false };
-        self.note_ok(format!("已复制 {n} 项"));
+        match platform::copy_files_to_clipboard(&p, false) {
+            Ok(()) => {
+                self.clip_seq = platform::clipboard_sequence();
+                self.clip = Clip { paths: p, cut: false };
+                self.note_ok(format!("已复制 {n} 项"));
+            }
+            Err(e) => {
+                // 系统剪贴板写不进去时，应用内粘贴仍然可用。
+                self.clip_seq = None;
+                self.clip = Clip { paths: p, cut: false };
+                self.note_err(format!("已复制 {n} 项，但写入系统剪贴板失败：{e}"));
+            }
+        }
     }
 
     fn do_cut(&mut self) {
@@ -1259,18 +1451,40 @@ impl App {
             return;
         }
         let n = p.len();
-        self.clip = Clip { paths: p, cut: true };
-        self.note_ok(format!("已剪切 {n} 项"));
+        match platform::copy_files_to_clipboard(&p, true) {
+            Ok(()) => {
+                self.clip_seq = platform::clipboard_sequence();
+                self.clip = Clip { paths: p, cut: true };
+                self.note_ok(format!("已剪切 {n} 项"));
+            }
+            Err(e) => {
+                self.clip_seq = None;
+                self.clip = Clip { paths: p, cut: true };
+                self.note_err(format!("已剪切 {n} 项，但写入系统剪贴板失败：{e}"));
+            }
+        }
     }
 
     fn do_paste(&mut self) {
-        if self.clip.paths.is_empty() {
+        // 优先读系统剪贴板：这样在资源管理器里 Ctrl+C 的文件也能粘进来。
+        let from_os = platform::clipboard_files();
+        let (paths, cut) = match from_os {
+            Some((paths, cut)) if !paths.is_empty() => {
+                self.clip_seq = platform::clipboard_sequence();
+                (paths, cut)
+            }
+            _ => (self.clip.paths.clone(), self.clip.cut),
+        };
+        if paths.is_empty() {
             self.note_err("剪贴板是空的");
             return;
         }
+        let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists()).collect();
+        if paths.is_empty() {
+            self.note_err("剪贴板里的文件已不存在");
+            return;
+        }
         let dest = self.pane_ref(self.active).cwd.clone();
-        let cut = self.clip.cut;
-        let paths = self.clip.paths.clone();
         let pane = self.active;
         // 剪切成功后才清剪贴板——现在就清的话，搬运失败用户的「剪切」就白丢了。
         // 所以清空放到 drain_transfer 里按结果做。
@@ -1279,16 +1493,16 @@ impl App {
     }
 
     /// 粘贴和拖拽都走 [`transfer_paths`]，这里只是调用方的语法糖。
-    /// F5 / F6：把当前栏选中的东西送到**下一个**窗格。
+    /// Ctrl+F5 / Ctrl+F6：把当前栏选中的东西送到**下一个**窗格。
     ///
     /// 两栏时「下一个」就是对面，跟 Total Commander 一致。
     /// 三栏四栏时按顺序轮，比固定「右边」更符合「这两栏是一对」的直觉——
-    /// 在第三栏按 F5，东西应该去第四栏，而不是绕回第一栏。
+    /// 在第三栏按 Ctrl+F5，东西应该去第四栏，而不是绕回第一栏。
     fn do_transfer_to_next(&mut self, kind: transfer::Kind) {
         let from = self.active;
         let n = self.layout.count();
         if n < 2 {
-            self.note_err("单栏没有「对面」——切到两栏以上再用 F5/F6");
+            self.note_err("单栏没有「对面」——切到两栏以上再用 Ctrl+F5 / Ctrl+F6");
             return;
         }
         let to = (from + 1) % n;
@@ -1339,6 +1553,8 @@ impl App {
             if out.kind == transfer::Kind::Move && self.pending_cut_clear {
                 // 剪切搬成功了，剪贴板才敢清。搬失败还留着，用户能再试一次。
                 self.clip.paths.clear();
+                platform::clear_files_clipboard_if_sequence(self.clip_seq);
+                self.clip_seq = None;
                 self.pending_cut_clear = false;
             }
             self.push_undo(verb, out.moved, out.kind == transfer::Kind::Move);
@@ -1439,7 +1655,6 @@ impl App {
                     .unwrap_or_else(|| "新建文件夹".into());
                 let entry = Entry {
                     path: target.clone(),
-                    kind: icons::kind_of(&name, true),
                     origin: classify(&target),
                     name,
                     is_dir: true,
@@ -1451,11 +1666,7 @@ impl App {
                 self.entries_ver = self.entries_ver.wrapping_add(1);
                 let pane = self.pane(side);
                 pane.entries.push(entry);
-                pane.entries.sort_by(|a, b| {
-                    b.is_dir
-                        .cmp(&a.is_dir)
-                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                });
+                pane.sort_entries();
                 if let Some(idx) = pane.entries.iter().position(|e| e.path == target) {
                     pane.cursor = Some(idx);
                     let text = pane.entries[idx].name.clone();
@@ -1551,7 +1762,7 @@ impl App {
                 // 起不来时**也要有东西出现在屏幕上**。
                 //
                 // 之前只 note_err（底栏四秒就没了），self.term 还是 None，
-                // 于是 term_panel 直接 return——用户按 F4 什么也没发生，
+                // 于是 term_panel 直接 return——用户按 Ctrl+` 什么也没发生，
                 // 只能得出「终端没做」。而真实原因可能是「这台机器上没有
                 // 可用的 shell」或者「那个目录不存在」，都是能修的。
                 self.term_err = Some(e);
@@ -1614,16 +1825,16 @@ impl App {
         }
     }
 
-    fn do_open(&mut self) {
-        let p = self.sel_paths();
-        if let Some(path) = p.first() {
-            if path.is_dir() {
-                let side = self.active;
-                self.nav(side, path.clone());
-            } else {
-                // 用系统默认程序打开
-                platform::open_path(&path);
-                self.note_ok("已打开");
+    /// 双击 / 回车 / 右键「打开」都走这里：目录进入，
+    /// 文件交给系统默认程序。
+    fn open_one(&mut self, path: PathBuf) {
+        if path.is_dir() {
+            let side = self.active;
+            self.nav(side, path);
+        } else {
+            match platform::open_path(&path) {
+                Ok(()) => self.note_ok(format!("已打开 {}", path.display())),
+                Err(e) => self.note_err(format!("打开失败：{e}")),
             }
         }
     }
@@ -1993,6 +2204,44 @@ fn win_button(ui: &mut Ui, kind: WinBtn) -> bool {
     resp.clicked()
 }
 
+/// 中/En 语言切换：当前语言亮，另一个暗。
+fn lang_button(ui: &mut Ui, lang: Lang, hint: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(52.0, 26.0), Sense::click());
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(2), theme::ROW_HOVER);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let f = egui::FontId::proportional(10.5);
+    let zh = if lang == Lang::Zh { theme::TEXT } else { theme::FAINT };
+    let en = if lang == Lang::En { theme::TEXT } else { theme::FAINT };
+    let c = rect.center();
+    let p = ui.painter();
+    p.text(
+        pos2(c.x - 11.0, c.y),
+        egui::Align2::CENTER_CENTER,
+        "中",
+        f.clone(),
+        zh,
+    );
+    p.text(
+        pos2(c.x, c.y),
+        egui::Align2::CENTER_CENTER,
+        "/",
+        f.clone(),
+        theme::FAINT,
+    );
+    p.text(
+        pos2(c.x + 12.0, c.y),
+        egui::Align2::CENTER_CENTER,
+        "En",
+        f,
+        en,
+    );
+    resp.clone().on_hover_text(hint);
+    resp.clicked()
+}
+
 /// 分隔用的细竖线。
 fn vsep(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(9.0, 22.0), Sense::hover());
@@ -2176,6 +2425,7 @@ impl eframe::App for App {
         let mut hists: Vec<(usize, isize)> = Vec::new();
         let mut rename_req: Option<(usize, usize)> = None;
         let mut ctx_req: Option<(usize, usize, Pos2)> = None;
+        let mut open_req: Option<PathBuf> = None;
 
         // 中间区 = dock（停靠区），两张卡片浮在上面。
         // 卡片之间的 6px 缝就是分割线——PhotoCraft 的 card_border 就等于 dock 色，
@@ -2185,6 +2435,7 @@ impl eframe::App for App {
             .show(ui, |ui| {
             let f = self.filters;
             let active = self.active;
+            let lang = self.lang;
             let query = self.query.clone();
             // 状态条的东西先拍下来：下面把窗格 take 走了，闭包里再拿不到 &self 查账本
             let n = self.layout.count();
@@ -2263,6 +2514,7 @@ impl eframe::App for App {
                                     &vis_all[i],
                                     f,
                                     active == i,
+                                    lang,
                                     thumbs,
                                     icons,
                                     ui,
@@ -2273,7 +2525,7 @@ impl eframe::App for App {
                             egui::vec2(w, FOOT_H),
                             egui::Layout::top_down(Align::Min),
                             |ui| {
-                                if draw_foot(ui, &foots[i], ppp) {
+                                if draw_foot(ui, &foots[i], ppp, lang) {
                                     want_cancel = true;
                                 }
                             },
@@ -2415,6 +2667,9 @@ impl eframe::App for App {
                 if let Some(p) = o.ctx_blank {
                     ctx_req = Some((i, CTX_BLANK, p));
                 }
+                if let Some(p) = o.open {
+                    open_req = Some(p);
+                }
             }
 
             self.panes = panes;
@@ -2470,6 +2725,10 @@ impl eframe::App for App {
                 });
             }
         }
+        if let Some(p) = open_req {
+            self.open_one(p);
+        }
+
         if let Some((side, idx, _pos)) = ctx_req {
             self.set_active(side);
             if idx != CTX_BLANK {
@@ -2483,9 +2742,16 @@ impl eframe::App for App {
                     (pane.targets(), false)
                 }
             };
-            match shell_menu::show(&paths, background) {
-                Ok(true) => self.load_all(),
-                Ok(false) => {}
+            let can_paste = !self.clip.paths.is_empty() || platform::clipboard_has_files();
+            match shell_menu::show(&paths, background, can_paste) {
+                Ok(shell_menu::MenuAction::Paste) => self.do_paste(),
+                Ok(shell_menu::MenuAction::Open) => {
+                    if let Some(p) = paths.first() {
+                        self.open_one(p.clone());
+                    }
+                }
+                Ok(shell_menu::MenuAction::Shell) => self.load_all(),
+                Ok(shell_menu::MenuAction::None) => {}
                 Err(e) => self.note_err(e),
             }
         }
@@ -2502,6 +2768,7 @@ impl eframe::App for App {
 
         self.perm_dialog(ui.ctx());
         self.rename_dialog(ui.ctx());
+        self.shortcuts_dialog(ui.ctx());
 
         self.handle_drag(ui.ctx());
 
@@ -2523,6 +2790,8 @@ struct PaneOut {
     ctx: Option<(usize, Pos2)>,
     /// 右键点在空白处（＝在这一栏这个文件夹上）
     ctx_blank: Option<Pos2>,
+    /// 双击要打开的项（目录或文件）。
+    open: Option<PathBuf>,
 }
 
 /// 某个窗格状态条要显示的东西。
@@ -2558,7 +2827,8 @@ struct SelInfo {
 /// 一条状态条。高度由调用方给（FOOT_H），这里只负责内容。
 ///
 /// 每条状态条只说自己那一栏的事：切到哪个窗格、哪一栏有框，都不影响另一条。
-fn draw_foot(ui: &mut Ui, f: &FootInfo, ppp: f32) -> bool {
+fn draw_foot(ui: &mut Ui, f: &FootInfo, ppp: f32, lang: Lang) -> bool {
+    let l = lang;
     // 列表和状态条之间那条发丝线，和窗口里其它缝同宽同色。
     //
     // 正在搬运时，这条线本身就是进度条：底色照旧是 DOCK（所以缝的宽度不变），
@@ -2589,12 +2859,12 @@ fn draw_foot(ui: &mut Ui, f: &FootInfo, ppp: f32) -> bool {
             // 这两个词比「复制中」准——用户拖过去的那一刻，他心里的动作是「搬」。
             // 校验要单说：那时界面「不动了」，用户有权知道不是在卡。
             let what = if verifying {
-                "校验中"
+                l.t("校验中", "Verifying")
             } else {
                 match t.via {
-                    Some(transfer::Via::Drag) => "文件迁移中",
-                    Some(transfer::Via::Paste) => "文件写入中",
-                    None => "文件搬运中",
+                    Some(transfer::Via::Drag) => l.t("文件迁移中", "Moving files"),
+                    Some(transfer::Via::Paste) => l.t("文件写入中", "Writing files"),
+                    None => l.t("文件搬运中", "Transferring files"),
                 }
             };
             ui.label(RichText::new(what).small().color(theme::TEXT));
@@ -2673,14 +2943,20 @@ fn draw_foot(ui: &mut Ui, f: &FootInfo, ppp: f32) -> bool {
             });
         } else if f.n_marks > 1 {
             ui.label(
-                RichText::new(format!("已选 {} 项", f.n_marks))
+                RichText::new(match lang {
+                    Lang::Zh => format!("已选 {} 项", f.n_marks),
+                    Lang::En => format!("{} selected", f.n_marks),
+                })
                     .small()
                     .color(theme::TEXT),
             );
             if f.marks_files > 0 {
                 sep(ui);
                 ui.label(
-                    RichText::new(format!("{} 个文件", f.marks_files))
+                    RichText::new(match lang {
+                        Lang::Zh => format!("{} 个文件", f.marks_files),
+                        Lang::En => format!("{} files", f.marks_files),
+                    })
                         .small()
                         .color(theme::FAINT),
                 );
@@ -2733,7 +3009,7 @@ fn draw_foot(ui: &mut Ui, f: &FootInfo, ppp: f32) -> bool {
 
             cell(ui, name_w, &s.name, theme::TEXT, false);
             let kind = if s.is_link {
-                "链接"
+                l.t("链接", "Link")
             } else {
                 kind_of(&s.name, s.is_dir)
             };
@@ -2748,14 +3024,23 @@ fn draw_foot(ui: &mut Ui, f: &FootInfo, ppp: f32) -> bool {
             cell(ui, C_TIME, &human_time(s.mt), theme::FAINT, false);
 
             let (src_txt, src_col) = match s.origin {
-                Origin::Personal => (format!("个人：{}", user_name()), Origin::Personal.color()),
+                Origin::Personal => (
+                    match lang {
+                        Lang::Zh => format!("个人：{}", user_name()),
+                        Lang::En => format!("Personal: {}", user_name()),
+                    },
+                    Origin::Personal.color(),
+                ),
                 _ => (s.origin.label().to_string(), s.origin.color()),
             };
             cell(ui, C_SRC, &src_txt, src_col, false);
 
         } else {
             ui.label(
-                RichText::new(format!("{} 项", f.n_entries))
+                RichText::new(match lang {
+                    Lang::Zh => format!("{} 项", f.n_entries),
+                    Lang::En => format!("{} items", f.n_entries),
+                })
                     .small()
                     .color(theme::FAINT),
             );
@@ -2885,7 +3170,11 @@ impl App {
                     ui.add(egui::Image::new((tex.id(), vec2(17.0, 17.0))));
 
                     ui.add_space(6.0);
-                    ui.label(RichText::new("天网·文件管理器").size(12.5).color(theme::TEXT));
+                    ui.label(
+                        RichText::new(self.lang.t("天网·文件管理器", "Skynet Files"))
+                            .size(12.5)
+                            .color(theme::TEXT),
+                    );
 
                     // 域名就是入口：平时和副标题同灰度，悬停提亮、光标变手型。
                     // 不用下划线、不加颜色——涛哥的规矩，状态由控件本身承担。
@@ -2934,6 +3223,14 @@ impl App {
                         if win_button(ui, WinBtn::Min) {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
+                        vsep(ui);
+                        let lang_hint = self.lang.t("切换语言 / Switch language", "Switch language / 切换语言");
+                        if lang_button(ui, self.lang, lang_hint) {
+                            self.lang = self.lang.toggle();
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Title(
+                                self.lang.title().to_string(),
+                            ));
+                        }
                     });
                 });
             });
@@ -2952,6 +3249,7 @@ impl App {
 
     /// 通栏工具栏：文件操作 + 显示开关。
     fn toolbar(&mut self, ui: &mut Ui) {
+        let l = self.lang;
         // 与哨兵的 top_bar 同一套：DOCK 底 + SEP 描边 + 左右 14 内边距。
         // 三个工具并排放着要像一家人，差一层底色就会显得不是一套。
         // 标题栏 + 工具栏的总高必须落在**物理**像素的整数边界上。
@@ -2992,25 +3290,25 @@ impl App {
                 // 图标之间 4px：2px 时一排图标糊成一串，分不清是几个按钮
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let has_sel = self.pane_ref(self.active).has_target();
-                let has_clip = !self.clip.paths.is_empty();
+                let has_clip = !self.clip.paths.is_empty() || platform::clipboard_has_files();
 
                 // 撤销放最左：它是「对刚才那一步」的动作，不属于选中项
                 let undo_hint = match self.undo.back() {
-                    Some(op) => format!("撤销：{}  Ctrl+Z", op.label),
-                    None => "没有可撤销的操作".to_string(),
+                    Some(op) => format!("{}: {}  Ctrl+Z", l.t("撤销", "Undo"), op.label),
+                    None => l.t("没有可撤销的操作", "Nothing to undo").to_string(),
                 };
                 if svg_icons::button(ui, &mut self.icons, "undo-2", !self.undo.is_empty(), &undo_hint) {
                     self.do_undo();
                 }
                 vsep(ui);
 
-                if svg_icons::button(ui, &mut self.icons, "copy", has_sel, "复制  Ctrl+C") {
+                if svg_icons::button(ui, &mut self.icons, "copy", has_sel, l.t("复制  Ctrl+C", "Copy  Ctrl+C")) {
                     self.do_copy();
                 }
-                if svg_icons::button(ui, &mut self.icons, "scissors", has_sel, "剪切  Ctrl+X") {
+                if svg_icons::button(ui, &mut self.icons, "scissors", has_sel, l.t("剪切  Ctrl+X", "Cut  Ctrl+X")) {
                     self.do_cut();
                 }
-                if svg_icons::button(ui, &mut self.icons, "clipboard-paste", has_clip, "粘贴  Ctrl+V") {
+                if svg_icons::button(ui, &mut self.icons, "clipboard-paste", has_clip, l.t("粘贴  Ctrl+V", "Paste  Ctrl+V")) {
                     self.do_paste();
                 }
                 vsep(ui);
@@ -3019,11 +3317,11 @@ impl App {
                     &mut self.icons,
                     "trash-2",
                     has_sel,
-                    "删除  Delete 移入回收站 / Shift+Delete 永久删除",
+                    l.t("删除  Delete 移入回收站 / Shift+Delete 永久删除", "Delete  Delete to Recycle Bin / Shift+Delete permanently"),
                 ) {
                     self.do_delete(false);
                 }
-                if svg_icons::button(ui, &mut self.icons, "folder-plus", true, "新建目录  F7") {
+                if svg_icons::button(ui, &mut self.icons, "folder-plus", true, l.t("新建目录  Ctrl+Shift+N / F7", "New folder  Ctrl+Shift+N / F7")) {
                     self.do_new_dir();
                 }
                 vsep(ui);
@@ -3033,15 +3331,15 @@ impl App {
                     &mut self.icons,
                     "terminal",
                     term_on,
-                    "终端  F4（内嵌，跟着窗格走）",
+                    l.t("终端  Ctrl+`（内嵌，跟着窗格走）", "Terminal  Ctrl+` (embedded, follows active pane)"),
                 ) {
                     self.toggle_term();
                 }
-                if svg_icons::button(ui, &mut self.icons, "link", has_sel, "复制完整路径  Ctrl+Shift+C") {
+                if svg_icons::button(ui, &mut self.icons, "link", has_sel, l.t("复制完整路径  Ctrl+Shift+C", "Copy full path  Ctrl+Shift+C")) {
                     let ctx = ui.ctx().clone();
                     self.do_copy_path(&ctx);
                 }
-                if svg_icons::button(ui, &mut self.icons, "lock", has_sel, "权限  chmod") {
+                if svg_icons::button(ui, &mut self.icons, "lock", has_sel, l.t("权限  chmod", "Permissions  chmod")) {
                     self.open_perm();
                 }
                 vsep(ui);
@@ -3053,7 +3351,7 @@ impl App {
                     &mut self.icons,
                     "eye",
                     self.filters.show_hidden,
-                    "显示隐藏文件",
+                    l.t("显示隐藏文件", "Show hidden files"),
                 ) {
                     self.filters.show_hidden = !self.filters.show_hidden;
                 }
@@ -3062,25 +3360,34 @@ impl App {
                     &mut self.icons,
                     "clock",
                     self.filters.only_recent,
-                    "只看 24 小时内改过的",
+                    l.t("只看 24 小时内改过的", "Modified in last 24 hours"),
                 ) {
                     self.filters.only_recent = !self.filters.only_recent;
                 }
                 // 时钟右边加一条竖线：「显示/筛选」这一组到这里结束，
                 // 后面四个色块是「着色」的另一组。
                 vsep(ui);
-                if swatch_toggle(ui, Origin::System, self.filters.tint_system, "系统文件着色") {
+                if swatch_toggle(ui, Origin::System, self.filters.tint_system, l.t("系统文件着色", "Color system files")) {
                     self.filters.tint_system = !self.filters.tint_system;
                 }
-                if swatch_toggle(ui, Origin::Personal, self.filters.tint_personal, "个人文件着色") {
+                if swatch_toggle(ui, Origin::Personal, self.filters.tint_personal, l.t("个人文件着色", "Color personal files")) {
                     self.filters.tint_personal = !self.filters.tint_personal;
                 }
-                if swatch_toggle(ui, Origin::Software, self.filters.tint_software, "软件包文件着色") {
+                if swatch_toggle(ui, Origin::Software, self.filters.tint_software, l.t("软件包文件着色", "Color software files")) {
                     self.filters.tint_software = !self.filters.tint_software;
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     // 最右是刷新，搜索紧挨着它左边
-                    if svg_icons::button(ui, &mut self.icons, "refresh-cw", true, "刷新  Ctrl+R") {
+                    if svg_icons::button(
+                        ui,
+                        &mut self.icons,
+                        "keyboard",
+                        true,
+                        l.t("查看快捷键  F1", "Keyboard shortcuts  F1"),
+                    ) {
+                        self.shortcuts_open = true;
+                    }
+                    if svg_icons::button(ui, &mut self.icons, "refresh-cw", true, l.t("刷新  F5", "Refresh  F5")) {
                         self.load_all();
                     }
                     ui.add_space(8.0);
@@ -3094,9 +3401,9 @@ impl App {
                 // 单栏 → 两栏 → 三栏 从左到右。正着给会打成
                 // 「田 / 三 / 二 / 单」，看着像排错了。
                 for (lay, icon, hint) in [
-                    (PaneLayout::Three, "columns-3", "三栏（左中右）"),
-                    (PaneLayout::Two, "columns-2", "两栏（左右）"),
-                    (PaneLayout::One, "square", "单栏"),
+                    (PaneLayout::Three, "columns-3", l.t("三栏（左中右）", "Three panes (left/center/right)")),
+                    (PaneLayout::Two, "columns-2", l.t("两栏（左右）", "Two panes (left/right)")),
+                    (PaneLayout::One, "square", l.t("单栏", "One pane")),
                 ] {
                     if svg_icons::toggle(ui, &mut self.icons, icon, self.layout == lay, hint) {
                         want = Some(lay);
@@ -3144,7 +3451,7 @@ impl App {
                                             [qw - 56.0, 18.0],
                                             egui::TextEdit::singleline(&mut self.query)
                                                 .frame(Frame::NONE)
-                                                .hint_text("模糊搜索"),
+                                                .hint_text(l.t("模糊搜索", "Search")),
                                         );
                                         if !self.query.is_empty() {
                                             let (cr, r) = ui.allocate_exact_size(
@@ -3199,6 +3506,8 @@ impl App {
             query: query.to_string(),
             hidden: f.show_hidden,
             recent: f.only_recent,
+            sort: self.panes[i].sort,
+            sort_desc: self.panes[i].sort_desc,
             ver: self.entries_ver,
         };
         if let Some((k, v)) = &self.vis_cache[i] {
@@ -3232,6 +3541,7 @@ impl App {
             "split": self.split,
             "split2": self.split2,
             "window": [self.win_size.x, self.win_size.y],
+            "lang": self.lang.as_str(),
         });
         serde_json::to_string(&v).unwrap_or_default()
     }
@@ -3273,6 +3583,9 @@ impl App {
             return;
         };
 
+        if let Some(s) = st.get("lang").and_then(|v| v.as_str()) {
+            self.lang = Lang::from_str(s);
+        }
         if let Some(s) = st.get("layout").and_then(|v| v.as_str()) {
             if let Some(l) = PaneLayout::from_str(s) {
                 self.layout = l;
@@ -3367,7 +3680,7 @@ impl App {
         let Some(mut t) = self.term.take() else {
             // 起不来的时候也要有一块东西出现，写清楚为什么。
             //
-            // 之前这里直接 return，用户按 F4 屏幕毫无变化 —— 他能得出的
+            // 之前这里直接 return，用户按 Ctrl+` 屏幕毫无变化 —— 他能得出的
             // 唯一结论是「终端功能没做」。而真实原因（这台机器上没有可用
             // shell / 那个目录不存在）本来是可以自己修的。
             if let Some(err) = self.term_err.clone() {
@@ -3624,7 +3937,7 @@ impl App {
                     RichText::new(
                         "Windows 上会依次找：PowerShell 7（安装版 / Store 版）\
                          → 系统自带 PowerShell 5.1 → PATH 里的 pwsh → cmd.exe。\
-                         一个都没找到的话，装一个 PowerShell 7 再按 F4 重试。",
+                         一个都没找到的话，装一个 PowerShell 7 再按 Ctrl+` 重试。",
                     )
                     .size(10.5)
                     .color(theme::FAINT),
@@ -3645,7 +3958,7 @@ impl App {
                         )
                         .clicked()
                     {
-                        platform::open_path(std::path::Path::new(&term::log_path()));
+                        let _ = platform::open_path(std::path::Path::new(&term::log_path()));
                     }
                     ui.label(
                         RichText::new(term::log_path())
@@ -3863,8 +4176,139 @@ impl App {
         }
     }
 
+    /// F1 / 工具栏键盘图标：弹出快捷键说明。
+    fn shortcuts_dialog(&mut self, ctx: &egui::Context) {
+        if !self.shortcuts_open {
+            return;
+        }
+        const DIALOG_W: f32 = 520.0;
+        const KEY_W: f32 = 142.0;
+        const DESC_W: f32 = DIALOG_W - 40.0 - KEY_W - 14.0;
+        let l = self.lang;
+        let mut open = true;
+        let frame = egui::Frame::NONE
+            .fill(theme::CARD)
+            .stroke(egui::Stroke::new(1.0, theme::CARD_BORDER))
+            .inner_margin(egui::Margin::symmetric(20, 18))
+            .corner_radius(egui::CornerRadius::same(6));
+
+        let resp = egui::Modal::new(egui::Id::new("shortcuts_modal"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(DIALOG_W);
+                ui.spacing_mut().item_spacing.y = 2.0;
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(l.t("快捷键", "Keyboard shortcuts"))
+                            .size(16.0)
+                            .strong()
+                            .color(theme::TEXT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(l.t("关闭", "Close")).size(11.0),
+                                )
+                                .min_size(vec2(48.0, 24.0)),
+                            )
+                            .clicked()
+                        {
+                            open = false;
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(l.t(
+                        "作用于当前窗格。系统原生菜单跟随 Windows 语言。",
+                        "Applies to the active pane. Native menus follow the Windows language.",
+                    ))
+                    .size(10.5)
+                    .color(theme::FAINT),
+                );
+                ui.add_space(10.0);
+
+                egui::ScrollArea::vertical()
+                    .max_height(520.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(DIALOG_W - 8.0);
+                        for (idx, g) in SHORTCUT_GROUPS.iter().enumerate() {
+                            if idx > 0 {
+                                ui.add_space(8.0);
+                                ui.separator();
+                                ui.add_space(8.0);
+                            }
+                            ui.label(
+                                RichText::new(l.t(g.zh, g.en))
+                                    .size(11.0)
+                                    .strong()
+                                    .color(theme::DIM),
+                            );
+                            ui.add_space(3.0);
+                            let row_w = DIALOG_W - 8.0;
+                            for it in g.items {
+                                let (row, _) = ui.allocate_exact_size(
+                                    vec2(row_w, 20.0),
+                                    Sense::hover(),
+                                );
+                                let p = ui.painter();
+                                let key = truncate_to_width(it.keys, KEY_W - 8.0);
+                                p.text(
+                                    row.left_center(),
+                                    egui::Align2::LEFT_CENTER,
+                                    key,
+                                    egui::FontId::monospace(10.5),
+                                    theme::ACCENT,
+                                );
+                                let desc = truncate_to_width(l.t(it.zh, it.en), DESC_W);
+                                p.text(
+                                    row.left_center() + vec2(KEY_W + 14.0, 0.0),
+                                    egui::Align2::LEFT_CENTER,
+                                    desc,
+                                    egui::FontId::proportional(11.5),
+                                    theme::TEXT,
+                                );
+                            }
+                        }
+                    });
+
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(l.t(
+                        "Esc 关闭 · F1 再次打开",
+                        "Esc to close · F1 to reopen",
+                    ))
+                    .size(10.0)
+                    .color(theme::FAINT),
+                );
+            });
+
+        if resp.backdrop_response.clicked()
+            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            open = false;
+        }
+        self.shortcuts_open = open;
+    }
+
     /// 键盘：作用于激活窗格。
     fn handle_keys(&mut self, ui: &mut Ui) {
+        // F1：快捷键帮助。弹窗打开时先把键盘交给它。
+        if ui.input(|i| i.key_pressed(egui::Key::F1)) {
+            self.shortcuts_open = !self.shortcuts_open;
+            return;
+        }
+        if self.shortcuts_open {
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.shortcuts_open = false;
+            }
+            return;
+        }
         // 有输入框（地址栏、重命名、权限窗）有焦点时不抢键。
         if ui.ctx().egui_wants_keyboard_input() {
             return;
@@ -3876,26 +4320,37 @@ impl App {
             self.renaming = None;
             return;
         }
-        // 刷新：Ctrl+R。F5 留给「复制到对面」——那是 OFM 三十年没变的约定，
-        // 习惯 Total Commander 的人按 F5 是想复制，得到一个刷新会以为复制没成功。
-        if m.command && key(egui::Key::R) {
+        // 刷新：F5（资源管理器）和 Ctrl+R（浏览器习惯）都行。
+        if key(egui::Key::F5) || (m.command && key(egui::Key::R)) {
             self.load_all();
             return;
         }
-        // —— OFM 的四个功能键 ——
-        // 这里只放已经真做出来的：F5 复制、F6 移动、F8 删除。
-        // F3 查看要有内置预览面板才有意义，现在给一个「打开外部程序」的 F3
-        // 是另一种假快捷键，先不给。
-        if key(egui::Key::F5) {
+        // F6 在窗格间循环，和资源管理器一致；
+        // 「复制/移动到下一栏」改到 Ctrl+F5 / Ctrl+F6。
+        if m.command && key(egui::Key::F5) {
             self.do_transfer_to_next(transfer::Kind::Copy);
             return;
         }
-        if key(egui::Key::F6) {
+        if m.command && key(egui::Key::F6) {
             self.do_transfer_to_next(transfer::Kind::Move);
             return;
         }
+        if key(egui::Key::F6) {
+            let n = self.layout.count();
+            if n > 1 {
+                self.set_active((self.active + 1) % n);
+            }
+            return;
+        }
+        // F11：全屏（资源管理器同款）。
+        if key(egui::Key::F11) {
+            let full = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
+            return;
+        }
         if key(egui::Key::F8) {
-            self.do_delete(false);
+            self.do_delete(m.shift);
             return;
         }
         if m.command && key(egui::Key::Z) {
@@ -3927,8 +4382,29 @@ impl App {
             self.go_hist(s, 1);
             return;
         }
+        // Alt+↑：上一级（资源管理器标准键）。
+        if m.alt && key(egui::Key::ArrowUp) {
+            let side = self.active;
+            if let Some(p) = self.pane_ref(side).cwd.parent().map(|p| p.to_path_buf()) {
+                self.nav(side, p);
+            }
+            return;
+        }
+        // F4：资源管理器同款——聚焦地址栏。
         if key(egui::Key::F4) {
+            let pane = self.pane(self.active);
+            pane.addr_focus = true;
+            pane.input = pane.cwd.display().to_string();
+            return;
+        }
+        // 内嵌终端：Ctrl+`（和 VS Code 同一个习惯）。
+        if m.command && key(egui::Key::Backtick) {
             self.toggle_term();
+            return;
+        }
+        // Ctrl+Shift+N：新建文件夹（资源管理器标准键）。
+        if m.command && m.shift && key(egui::Key::N) {
+            self.do_new_dir();
             return;
         }
         if key(egui::Key::F7) {
@@ -3940,6 +4416,15 @@ impl App {
             if let Some(idx) = self.pane_ref(side).cursor {
                 if let Some(name) = self.pane_ref(side).entries.get(idx).map(|e| e.name.clone()) {
                     self.renaming = Some(Renaming { side, idx, text: name });
+                }
+            }
+            return;
+        }
+        // Alt+Enter：属性（和资源管理器一致）。
+        if m.alt && key(egui::Key::Enter) {
+            if let Some(p) = self.sel_paths().into_iter().next() {
+                if let Err(e) = platform::show_properties(&p) {
+                    self.note_err(e);
                 }
             }
             return;
@@ -3970,15 +4455,58 @@ impl App {
             return;
         }
         if m.command && key(egui::Key::A) {
-            // 多选还没做，先只说清楚，不假装支持。
-            self.note_err("多选还没做");
+            let side = self.active;
+            let vis = visible_indices(self.pane_ref(side), self.filters, &self.query);
+            let pane = self.pane(side);
+            pane.marks = vis.iter().copied().collect();
+            pane.cursor = vis.first().copied().or(pane.cursor);
+            let n = pane.marks.len();
+            if n == 0 {
+                self.note_err("当前没有可选中的项");
+            } else {
+                self.note_ok(format!("已选中 {n} 项"));
+            }
             return;
+        }
+
+        // 资源管理器式 type-ahead：直接敲字母跳到匹配项。
+        // 终端开着时键盘归终端，不抢。
+        if !self.term.as_ref().map(|t| t.open).unwrap_or(false) {
+            let typed: String = ui.input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            if !typed.is_empty() && !m.command && !m.alt {
+                if self.type_ahead_at.elapsed() > std::time::Duration::from_millis(800) {
+                    self.type_ahead.clear();
+                }
+                self.type_ahead.push_str(&typed);
+                self.type_ahead_at = std::time::Instant::now();
+                let needle = self.type_ahead.to_lowercase();
+                let side = self.active;
+                let vis = visible_indices(self.pane_ref(side), self.filters, &self.query);
+                let hit = vis.iter().copied().find(|&i| {
+                    self.pane_ref(side).entries[i]
+                        .name
+                        .to_lowercase()
+                        .starts_with(&needle)
+                });
+                if let Some(i) = hit {
+                    self.pane(side).cursor = Some(i);
+                }
+                return;
+            }
         }
 
         let side = self.active;
         let vis = visible_indices(self.pane_ref(side), self.filters, &self.query);
         let mut nav_to: Option<PathBuf> = None;
-        let mut open_file = false;
+        let mut open_file: Option<PathBuf> = None;
         {
             let pane = self.pane(side);
             let cur = pane.cursor.and_then(|s| vis.iter().position(|&x| x == s));
@@ -4001,14 +4529,40 @@ impl App {
                     pane.cursor = Some(n);
                 }
             }
+            if key(egui::Key::Home) {
+                pane.cursor = vis.first().copied();
+            }
+            if key(egui::Key::End) {
+                pane.cursor = vis.last().copied();
+            }
+            if key(egui::Key::PageDown) {
+                let next = match cur {
+                    None => vis.first().copied(),
+                    Some(p) => vis
+                        .get((p + 10).min(vis.len().saturating_sub(1)))
+                        .copied(),
+                };
+                if let Some(n) = next {
+                    pane.cursor = Some(n);
+                }
+            }
+            if key(egui::Key::PageUp) {
+                let next = match cur {
+                    None => vis.last().copied(),
+                    Some(p) => vis.get(p.saturating_sub(10)).copied(),
+                };
+                if let Some(n) = next {
+                    pane.cursor = Some(n);
+                }
+            }
             if key(egui::Key::Enter) {
                 if let Some(s) = pane.cursor {
                     if let Some(e) = pane.entries.get(s) {
                         if e.is_dir {
                             nav_to = Some(e.path.clone());
                         } else {
-                            // 借用还没结束，不能在块里调 self.do_open()，先记个标志。
-                            open_file = true;
+                            // 借用还没结束，不能在块里调 self.open_one()，先记下路径。
+                            open_file = Some(e.path.clone());
                         }
                     }
                 }
@@ -4022,8 +4576,8 @@ impl App {
         if let Some(p) = nav_to {
             self.nav(side, p);
         }
-        if open_file {
-            self.do_open();
+        if let Some(p) = open_file {
+            self.open_one(p);
         }
     }
 
@@ -4273,16 +4827,7 @@ fn explorer_crumb_bar(
             pos2(x + ICON * 0.5, row.center().y),
             vec2(ICON, ICON),
         );
-        if !shell_icons::paint(ui.painter(), ui.ctx(), seg_path, true, icon_rect) {
-            svg_icons::paint(
-                ui.painter(),
-                ui.ctx(),
-                icons,
-                "folder",
-                icon_rect,
-                theme::FAINT,
-            );
-        }
+        let _ = shell_icons::paint(ui.painter(), ui.ctx(), seg_path, true, icon_rect);
         let col = if hovered { theme::TEXT } else { theme::DIM };
         let galley = ui.painter().layout_no_wrap(label, font.clone(), col);
         let ty = row.center().y - galley.size().y * 0.5;
@@ -4318,7 +4863,7 @@ fn explorer_crumb_bar(
 /// 下拉菜单里的一行位置：系统图标 + 资源管理器风格文字。
 fn menu_location_row(
     ui: &mut Ui,
-    icons: &mut svg_icons::Icons,
+    _icons: &mut svg_icons::Icons,
     path: &Path,
     current: bool,
 ) -> bool {
@@ -4335,16 +4880,7 @@ fn menu_location_row(
         pos2(rect.left() + 16.0, rect.center().y),
         vec2(16.0, 16.0),
     );
-    if !shell_icons::paint(ui.painter(), ui.ctx(), path, true, icon_rect) {
-        svg_icons::paint(
-            ui.painter(),
-            ui.ctx(),
-            icons,
-            "folder",
-            icon_rect,
-            theme::FAINT,
-        );
-    }
+    let _ = shell_icons::paint(ui.painter(), ui.ctx(), path, true, icon_rect);
     let label = shell_icons::display_name(path)
         .unwrap_or_else(|| path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()));
     ui.painter().text(
@@ -4522,6 +5058,7 @@ fn pane_ui(
     vis: &[usize],
     f: Filters,
     active: bool,
+    lang: Lang,
     thumbs: &mut thumbs::Thumbs,
     icons: &mut svg_icons::Icons,
     ui: &mut Ui,
@@ -4535,6 +5072,7 @@ fn pane_ui(
         rename: None,
         ctx: None,
         ctx_blank: None,
+        open: None,
     };
 
     // —— 地址栏：一个「看起来像可以打字的地方」的控件，不是裸输入框 ——
@@ -4584,6 +5122,7 @@ fn pane_ui(
         // 输入框内下拉的点击响应。在 Frame 里算出来、带到外面开 Popup：
         // Popup 里要 &mut out / &mut pane，和 Frame 闭包里的借用会打架。
         let mut drop_resp: Option<egui::Response> = None;
+        let mut bar_resp: Option<egui::Response> = None;
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if svg_icons::toggle(ui, icons, "list", view == ViewMode::List, "列表") {
@@ -4597,7 +5136,7 @@ fn pane_ui(
 
             // 地址栏吃掉剩下的全部宽度，右端自然就贴着这一行的右边缘
             let fw = ui.available_width();
-            Frame::NONE
+            let bar = Frame::NONE
                 .fill(theme::FIELD)
                 .stroke(Stroke::new(1.0, stroke_col))
                 .corner_radius(CornerRadius::same(theme::RADIUS_SM))
@@ -4677,17 +5216,33 @@ fn pane_ui(
                         drop_resp = Some(dresp);
                     });
                 });
+            bar_resp = Some(bar.response);
 
             if let Some(dresp) = drop_resp.clone() {
             // QA 旋钮：SKYARC_ADDR_DROP=1 时强制展开，用来截图验证。
             // 平时走点击切换，不开这个。
-            let mut popup = egui::Popup::menu(&dresp);
+            // 下拉跟地址栏本身同宽，左右边缘对齐。
+            // 锚点从下拉箭头换成整个地址栏矩形，但开关仍然跟随箭头的点击。
+            let popup_w = bar_resp.as_ref().map(|r| r.rect.width()).unwrap_or(fw);
+            let mut anchor = dresp.clone();
+            if let Some(bar) = &bar_resp {
+                anchor.rect = bar.rect;
+                anchor.interact_rect = bar.rect;
+            }
+            let mut popup = egui::Popup::menu(&anchor)
+                .width(popup_w)
+                .frame(
+                    Frame::NONE
+                        .fill(theme::CARD)
+                        .stroke(Stroke::new(1.0, theme::FIELD_BORDER))
+                        .inner_margin(Margin::symmetric(6, 4))
+                        .corner_radius(CornerRadius::same(theme::RADIUS_SM)),
+                );
             if std::env::var("SKYARC_ADDR_DROP").is_ok() {
                 popup = popup.open(true);
             }
             popup.show(|ui| {
-                ui.set_min_width(260.0);
-                ui.set_max_width(360.0);
+                ui.set_width((popup_w - 12.0).max(120.0));
                 let mut picked: Option<PathBuf> = None;
                 egui::ScrollArea::vertical()
                     .max_height(420.0)
@@ -4703,7 +5258,9 @@ fn pane_ui(
                             .collect();
                         if !recents.is_empty() {
                             ui.label(
-                                RichText::new("最近使用").size(10.0).color(theme::FAINT),
+                                RichText::new(lang.t("最近使用", "Recent"))
+                                    .size(10.0)
+                                    .color(theme::FAINT),
                             );
                             for p in recents.into_iter().take(12) {
                                 if menu_location_row(ui, icons, &p, p == pane.cwd) {
@@ -4717,7 +5274,11 @@ fn pane_ui(
                             if !seen.is_empty() {
                                 ui.separator();
                             }
-                            ui.label(RichText::new("此电脑").size(10.0).color(theme::FAINT));
+                            ui.label(
+                                RichText::new(lang.t("此电脑", "This PC"))
+                                    .size(10.0)
+                                    .color(theme::FAINT),
+                            );
                             for d in ds {
                                 if menu_location_row(ui, icons, &d, pane.cwd.starts_with(&d)) {
                                     picked = Some(d);
@@ -4745,28 +5306,70 @@ fn pane_ui(
         let width = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
 
-        let p = ui.painter();
-        p.text(
-            rect.left_center() + vec2(NAME_INDENT, 0.0),
-            egui::Align2::LEFT_CENTER,
-            "名称",
-            egui::FontId::proportional(10.5),
-            hdr,
-        );
-        p.text(
-            rect.right_center() - vec2(COL_TIME + 8.0, 0.0),
-            egui::Align2::RIGHT_CENTER,
-            "大小",
-            egui::FontId::proportional(10.5),
-            hdr,
-        );
-        p.text(
-            rect.right_center() - vec2(6.0, 0.0),
-            egui::Align2::RIGHT_CENTER,
-            "修改",
-            egui::FontId::proportional(10.5),
-            hdr,
-        );
+        let name_right = (rect.right() - (COL_SIZE + COL_TIME + 28.0)).max(rect.left() + 40.0);
+        let size_right = (rect.right() - (COL_TIME + 20.0)).max(name_right + 1.0);
+        let zones = [
+            (
+                SortKey::Name,
+                egui::Rect::from_min_max(rect.left_top(), pos2(name_right, rect.bottom())),
+                rect.left_center() + vec2(NAME_INDENT, 0.0),
+                egui::Align2::LEFT_CENTER,
+                lang.t("名称", "Name"),
+            ),
+            (
+                SortKey::Size,
+                egui::Rect::from_min_max(
+                    pos2(name_right, rect.top()),
+                    pos2(size_right, rect.bottom()),
+                ),
+                rect.right_center() - vec2(COL_TIME + 8.0, 0.0),
+                egui::Align2::RIGHT_CENTER,
+                lang.t("大小", "Size"),
+            ),
+            (
+                SortKey::Modified,
+                egui::Rect::from_min_max(pos2(size_right, rect.top()), rect.right_bottom()),
+                rect.right_center() - vec2(6.0, 0.0),
+                egui::Align2::RIGHT_CENTER,
+                lang.t("修改", "Modified"),
+            ),
+        ];
+        let mut clicked = None;
+        for (key, zone, pos, align, label) in zones {
+            let resp = ui.interact(
+                zone,
+                ui.id().with(("list_hdr", pane.id, key as u8)),
+                Sense::click(),
+            );
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let mut text = label.to_string();
+            if pane.sort == key {
+                text.push_str(if pane.sort_desc { " ↓" } else { " ↑" });
+            }
+            ui.painter().text(
+                pos,
+                align,
+                text,
+                egui::FontId::proportional(10.5),
+                if resp.hovered() { theme::TEXT } else { hdr },
+            );
+            if resp.clicked() {
+                clicked = Some(key);
+            }
+        }
+        if let Some(key) = clicked {
+            if pane.sort == key {
+                pane.sort_desc = !pane.sort_desc;
+            } else {
+                pane.sort = key;
+                pane.sort_desc = false;
+            }
+            pane.sort_entries();
+            pane.cursor = None;
+            pane.marks.clear();
+        }
         ui.separator();
     } else {
         ui.add_space(4.0);
@@ -4880,7 +5483,7 @@ fn pane_ui(
                         rect.left_center() + vec2(13.0, 0.0),
                         vec2(14.0, 14.0),
                     );
-                    paint_kind(ui.painter(), ui.ctx(), icons, icon_rect, &e.path, e.is_dir, e.kind);
+                    paint_kind(ui.painter(), ui.ctx(), icon_rect, &e.path, e.is_dir);
                     let name_max = (width - COL_SIZE - COL_TIME - 40.0).max(50.0);
                     painter.text(
                         rect.left_center() + vec2(NAME_INDENT, 0.0),
@@ -4921,9 +5524,7 @@ fn pane_ui(
                     out.wants_active = true;
                 }
                 if resp.double_clicked() {
-                    if e.is_dir {
-                        out.nav = Some(e.path.clone());
-                    }
+                    out.open = Some(e.path.clone());
                 }
                 if resp.secondary_clicked() {
                     // 右键菜单说的是「这一个文件」，所以清掉标记收成单选，
@@ -4957,14 +5558,14 @@ fn pane_ui(
 /// 缩略图视图。
 ///
 /// 一格 = 图标区（92px）+ 文件名。目录画文件夹，图片放真实缩略图（后台解码），
-/// 其余文件画带折角的纸。格子尺寸写死：窗口缩放时只有列数变，格子本身不变——
+/// 其余文件画系统 Shell 图标。格子尺寸写死：窗口缩放时只有列数变，格子本身不变——
 /// 跟表格列定宽是同一个道理，不能让内容一动就整片重排。
 fn grid_rows(
     pane: &mut Pane,
     vis: &[usize],
     f: Filters,
     thumbs: &mut thumbs::Thumbs,
-    icons: &mut svg_icons::Icons,
+    _icons: &mut svg_icons::Icons,
     out: &mut PaneOut,
     ui: &mut Ui,
 ) {
@@ -5026,11 +5627,9 @@ fn grid_rows(
             paint_kind(
                 painter,
                 &ctx,
-                icons,
                 thumb_box.shrink(thumb_box.width() * 0.22),
                 &path,
                 true,
-                icons::FileKind::Folder,
             );
         } else if thumbs::is_image(&path) {
             let st = thumbs.get(&ctx, &path, mt);
@@ -5053,23 +5652,19 @@ fn grid_rows(
                 _ => paint_kind(
                     painter,
                     &ctx,
-                    icons,
                     thumb_box.shrink(thumb_box.width() * 0.22),
                     &path,
                     is_dir,
-                    icons::kind_of(&name, is_dir),
                 ),
             }
         } else {
-            // 不是图片：按类型画（同一套 Lucide 图标，只是更大）
+            // 不是图片：统一用系统 Shell 图标（更大尺寸）
             paint_kind(
                 painter,
                 &ctx,
-                icons,
                 thumb_box.shrink(thumb_box.width() * 0.22),
                 &path,
                 is_dir,
-                icons::kind_of(&name, is_dir),
             );
         }
 
@@ -5107,8 +5702,8 @@ fn grid_rows(
             out.drag_start = Some(idx);
             out.wants_active = true;
         }
-        if resp.double_clicked() && is_dir {
-            out.nav = Some(path.clone());
+        if resp.double_clicked() {
+            out.open = Some(path.clone());
         }
         if resp.secondary_clicked() {
             pane.marks.clear();
@@ -5604,28 +6199,15 @@ fn main() -> eframe::Result<()> {
 }
 
 
-/// 按文件类型画图标：形状来自 Lucide，颜色来自类型。
+/// 文件图标只从系统 Shell 取；取不到就空着，不再画自定义文件图标。
 fn paint_kind(
     painter: &egui::Painter,
     ctx: &egui::Context,
-    icons: &mut svg_icons::Icons,
     rect: egui::Rect,
     path: &Path,
     is_dir: bool,
-    kind: icons::FileKind,
 ) {
-    // Windows 上优先用系统为这个扩展名注册的图标；取不到才回退到 Lucide。
-    if shell_icons::paint(painter, ctx, path, is_dir, rect) {
-        return;
-    }
-    svg_icons::paint(
-        painter,
-        ctx,
-        icons,
-        icons::file_icon(kind),
-        rect,
-        kind.color(),
-    );
+    let _ = shell_icons::paint(painter, ctx, path, is_dir, rect);
 }
 
 /// 松手时落点算哪一栏。
@@ -5725,4 +6307,99 @@ fn user_name() -> String {
         .or_else(|_| std::env::var("LOGNAME"))
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_else(|_| "我".to_string())
+}
+
+
+#[cfg(test)]
+mod filter_qa {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    fn ent(name: &str, hidden: bool, origin: Origin, age: Option<Duration>) -> Entry {
+        Entry {
+            path: PathBuf::from(name),
+            name: name.into(),
+            is_dir: false,
+            is_link: false,
+            size: 1,
+            modified: age.map(|d| SystemTime::now() - d),
+            origin,
+            hidden,
+        }
+    }
+
+    fn pane_with(entries: Vec<Entry>) -> Pane {
+        let mut pane = Pane::new(PathBuf::from("."), "qa");
+        pane.entries = entries;
+        pane
+    }
+
+    #[test]
+    fn hidden_toggle_changes_visible_set() {
+        let pane = pane_with(vec![
+            ent("visible.txt", false, Origin::Personal, None),
+            ent(".dotfile", true, Origin::Personal, None),
+            ent("win-hidden.txt", true, Origin::Personal, None),
+        ]);
+        let off = Filters {
+            show_hidden: false,
+            ..Filters::default()
+        };
+        let on = Filters {
+            show_hidden: true,
+            ..Filters::default()
+        };
+        assert_eq!(visible_indices(&pane, off, ""), vec![0]);
+        assert_eq!(visible_indices(&pane, on, ""), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn recent_toggle_hides_old_entries() {
+        let pane = pane_with(vec![
+            ent("new.txt", false, Origin::Personal, Some(Duration::from_secs(60))),
+            ent("old.txt", false, Origin::Personal, Some(Duration::from_secs(3 * 86400))),
+        ]);
+        let off = Filters::default();
+        let on = Filters {
+            only_recent: true,
+            ..Filters::default()
+        };
+        assert_eq!(visible_indices(&pane, off, ""), vec![0, 1]);
+        assert_eq!(visible_indices(&pane, on, ""), vec![0]);
+    }
+
+    #[test]
+    fn sort_dirs_first_and_toggle_direction() {
+        let mut a = ent("a.txt", false, Origin::Personal, None);
+        a.size = 30;
+        let mut b = ent("b.txt", false, Origin::Personal, None);
+        b.size = 10;
+        let mut d = ent("dir", false, Origin::Personal, None);
+        d.is_dir = true;
+        d.size = 1;
+        let mut pane = pane_with(vec![a, b, d]);
+
+        pane.sort = SortKey::Size;
+        pane.sort_desc = false;
+        pane.sort_entries();
+        let names: Vec<&str> = pane.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["dir", "b.txt", "a.txt"]);
+
+        pane.sort_desc = true;
+        pane.sort_entries();
+        let names: Vec<&str> = pane.entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["dir", "a.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn tint_switches_change_file_color() {
+        let e = ent("system.dll", false, Origin::System, None);
+        let on = Filters::default();
+        let off = Filters {
+            tint_system: false,
+            ..Filters::default()
+        };
+        assert_ne!(tint(&e, on), tint(&e, off));
+        assert_eq!(tint(&e, off), theme::TEXT);
+    }
 }

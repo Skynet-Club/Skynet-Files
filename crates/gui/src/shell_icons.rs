@@ -18,7 +18,7 @@ pub fn paint(
     rect: egui::Rect,
 ) -> bool {
     let ppp = ctx.pixels_per_point();
-    let px = (rect.width().min(rect.height()) * ppp).round().clamp(16.0, 64.0) as u32;
+    let px = (rect.width().min(rect.height()) * ppp).round().clamp(16.0, 128.0) as u32;
     let Some(tex) = texture(ctx, path, is_dir, px) else {
         return false;
     };
@@ -94,22 +94,66 @@ fn texture(
     px: u32,
 ) -> Option<egui::TextureHandle> {
     use std::cell::RefCell;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
 
-    thread_local! {
-        static CACHE: RefCell<HashMap<(String, bool, u32), egui::TextureHandle>> =
-            RefCell::new(HashMap::new());
+    type Key = (String, bool, u32);
+    const CACHE_MAX: usize = 384;
+
+    struct IconCache {
+        map: HashMap<Key, egui::TextureHandle>,
+        order: VecDeque<Key>,
     }
 
+    impl IconCache {
+        fn get(&mut self, key: &Key) -> Option<egui::TextureHandle> {
+            let tex = self.map.get(key).cloned()?;
+            if let Some(pos) = self.order.iter().position(|k| k == key) {
+                self.order.remove(pos);
+            }
+            self.order.push_back(key.clone());
+            Some(tex)
+        }
+
+        fn insert(&mut self, key: Key, tex: egui::TextureHandle) {
+            while self.map.len() >= CACHE_MAX {
+                let Some(old) = self.order.pop_front() else {
+                    break;
+                };
+                self.map.remove(&old);
+            }
+            self.map.insert(key.clone(), tex);
+            self.order.push_back(key);
+        }
+    }
+
+    thread_local! {
+        static CACHE: RefCell<IconCache> = RefCell::new(IconCache {
+            map: HashMap::new(),
+            order: VecDeque::new(),
+        });
+    }
+
+    // 普通文件按扩展名共享图标；只有 .exe / .lnk 这类
+    // 每个文件自带图标的类型才按完整路径缓存。
+    // 目录按路径（可能有自定义图标），并用 LRU 限制总量。
     let key = if is_dir {
-        path.to_string_lossy().to_lowercase()
+        format!("dir:{}", path.to_string_lossy().to_lowercase())
     } else {
-        path.extension()
+        let ext = path
+            .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
-            .filter(|e| !e.is_empty())
-            .unwrap_or_else(|| "<none>".into())
+            .unwrap_or_default();
+        if matches!(
+            ext.as_str(),
+            "exe" | "lnk" | "ico" | "msi" | "url" | "appref-ms" | "cpl" | "scr"
+        ) {
+            format!("file:{}", path.to_string_lossy().to_lowercase())
+        } else {
+            format!("ext:{ext}")
+        }
     };
-    if let Some(tex) = CACHE.with(|c| c.borrow().get(&(key.clone(), is_dir, px)).cloned()) {
+
+    if let Some(tex) = CACHE.with(|c| c.borrow_mut().get(&(key.clone(), is_dir, px))) {
         return Some(tex);
     }
 
@@ -119,9 +163,7 @@ fn texture(
         img,
         egui::TextureOptions::LINEAR,
     );
-    CACHE.with(|c| {
-        c.borrow_mut().insert((key, is_dir, px), tex.clone());
-    });
+    CACHE.with(|c| c.borrow_mut().insert((key, is_dir, px), tex.clone()));
     Some(tex)
 }
 
@@ -141,9 +183,10 @@ fn load_image(path: &Path, is_dir: bool, px: u32) -> Option<egui::ColorImage> {
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
     };
     use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    use windows_sys::Win32::UI::Controls::{ImageList_GetIcon, ILD_TRANSPARENT};
     use windows_sys::Win32::UI::Shell::{
-        SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON,
-        SHGFI_USEFILEATTRIBUTES,
+        SHGetFileInfoW, SHGetImageList, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
+        SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHIL_EXTRALARGE, SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DestroyIcon, DrawIconEx, DI_NORMAL, HICON,
@@ -161,28 +204,29 @@ fn load_image(path: &Path, is_dir: bool, px: u32) -> Option<egui::ColorImage> {
             .collect()
     }
 
-    fn query(path: &Path, is_dir: bool, px: u32) -> HICON {
-        let mut info: SHFILEINFOW = unsafe { zeroed() };
-        let flags = SHGFI_ICON | if px > 24 { SHGFI_LARGEICON } else { SHGFI_SMALLICON };
-        let w = wide(path);
-        let attrs = if is_dir {
+    fn file_attrs(is_dir: bool) -> u32 {
+        if is_dir {
             FILE_ATTRIBUTE_DIRECTORY
         } else {
             FILE_ATTRIBUTE_NORMAL
-        };
+        }
+    }
+
+    fn icon_index(path: &Path, is_dir: bool) -> Option<i32> {
+        let mut info: SHFILEINFOW = unsafe { zeroed() };
+        let w = wide(path);
         let got = unsafe {
             SHGetFileInfoW(
                 w.as_ptr(),
-                attrs,
+                file_attrs(is_dir),
                 &mut info,
                 size_of::<SHFILEINFOW>() as u32,
-                flags,
+                SHGFI_SYSICONINDEX,
             )
         };
-        if got != 0 && !info.hIcon.is_null() {
-            return info.hIcon;
+        if got != 0 {
+            return Some(info.iIcon);
         }
-        // 文件已不存在时，用扩展名 + USEFILEATTRIBUTES 让 Shell 按关联给图标。
         let fake = path
             .file_name()
             .map(Path::new)
@@ -191,10 +235,73 @@ fn load_image(path: &Path, is_dir: bool, px: u32) -> Option<egui::ColorImage> {
         let got = unsafe {
             SHGetFileInfoW(
                 w.as_ptr(),
-                attrs,
+                file_attrs(is_dir),
                 &mut info,
                 size_of::<SHFILEINFOW>() as u32,
-                flags | SHGFI_USEFILEATTRIBUTES,
+                SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES,
+            )
+        };
+        if got != 0 {
+            Some(info.iIcon)
+        } else {
+            None
+        }
+    }
+
+    /// 从系统 image list 取图标，按目标尺寸选最接近的一档（和 Explorer 一样）。
+    fn list_icon(index: i32, px: u32) -> HICON {
+        const IID_IIMAGELIST: windows_sys::core::GUID =
+            windows_sys::core::GUID::from_u128(0x46eb5926_582e_4017_9fdf_e8998daa0950);
+        let shil = if px <= 20 {
+            SHIL_SMALL
+        } else if px <= 40 {
+            SHIL_LARGE
+        } else if px <= 64 {
+            SHIL_EXTRALARGE
+        } else {
+            SHIL_JUMBO
+        };
+        let mut himl: *mut c_void = std::ptr::null_mut();
+        let hr = unsafe { SHGetImageList(shil as i32, &IID_IIMAGELIST, &mut himl) };
+        if hr < 0 || himl.is_null() {
+            return std::ptr::null_mut();
+        }
+        unsafe { ImageList_GetIcon(himl as isize, index, ILD_TRANSPARENT) }
+    }
+
+    /// 旧的 32×32 路径，JUMBO 不可用时的后备。仍然是系统图标。
+    fn small_icon(path: &Path, is_dir: bool, px: u32) -> HICON {
+        let mut info: SHFILEINFOW = unsafe { zeroed() };
+        let size = if px > 24 {
+            SHGFI_LARGEICON
+        } else {
+            SHGFI_SMALLICON
+        };
+        let w = wide(path);
+        let got = unsafe {
+            SHGetFileInfoW(
+                w.as_ptr(),
+                file_attrs(is_dir),
+                &mut info,
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_ICON | size,
+            )
+        };
+        if got != 0 && !info.hIcon.is_null() {
+            return info.hIcon;
+        }
+        let fake = path
+            .file_name()
+            .map(Path::new)
+            .unwrap_or_else(|| Path::new("file"));
+        let w = wide(fake);
+        let got = unsafe {
+            SHGetFileInfoW(
+                w.as_ptr(),
+                file_attrs(is_dir),
+                &mut info,
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_ICON | size | SHGFI_USEFILEATTRIBUTES,
             )
         };
         if got != 0 && !info.hIcon.is_null() {
@@ -204,7 +311,17 @@ fn load_image(path: &Path, is_dir: bool, px: u32) -> Option<egui::ColorImage> {
         }
     }
 
-    let hicon = query(path, is_dir, px);
+    let hicon = match icon_index(path, is_dir) {
+        Some(index) => {
+            let h = list_icon(index, px);
+            if h.is_null() {
+                small_icon(path, is_dir, px)
+            } else {
+                h
+            }
+        }
+        None => small_icon(path, is_dir, px),
+    };
     if hicon.is_null() {
         return None;
     }
@@ -286,10 +403,11 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let dir = d.join("folder");
         std::fs::create_dir_all(&dir).unwrap();
-        for name in ["a.docx", "a.html", "a.png", "a.pdf", "a.zip"] {
+        for name in ["a.txt", "a.docx", "a.html", "a.png", "a.pdf", "a.zip"] {
             std::fs::write(d.join(name), b"x").unwrap();
         }
         for (path, is_dir) in [
+            (d.join("a.txt"), false),
             (d.join("a.docx"), false),
             (d.join("a.html"), false),
             (d.join("a.png"), false),

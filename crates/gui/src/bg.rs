@@ -70,6 +70,31 @@ impl Bg {
     }
 }
 
+/// 判断一项是不是隐藏。
+///
+/// Unix 上看点开头；Windows 上还要看
+/// `FILE_ATTRIBUTE_HIDDEN` / `FILE_ATTRIBUTE_SYSTEM`——资源管理器
+/// 的「不显示隐藏项」就是这两个属性。
+/// 只看点开头的话，这个开关在 Windows 上永远不会有变化。
+#[cfg(windows)]
+fn is_hidden(name: &str, md: Option<&std::fs::Metadata>) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+    name.starts_with('.')
+        || md
+            .map(|m| {
+                let attrs = m.file_attributes();
+                attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
+            })
+            .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn is_hidden(name: &str, _md: Option<&std::fs::Metadata>) -> bool {
+    name.starts_with('.')
+}
+
 /// 后台读目录。只读元数据，不碰账本。
 pub fn scan_dir(side: usize, gen: u64, cwd: PathBuf) -> Msg {
     let mut entries = Vec::new();
@@ -82,7 +107,7 @@ pub fn scan_dir(side: usize, gen: u64, cwd: PathBuf) -> Msg {
                 let name = e.file_name().to_string_lossy().into_owned();
                 entries.push(RawEntry {
                     path,
-                    hidden: name.starts_with('.'),
+                    hidden: is_hidden(&name, md.as_ref()),
                     is_dir: md.as_ref().map(|m| m.is_dir()).unwrap_or(false),
                     is_link: e.file_type().map(|t| t.is_symlink()).unwrap_or(false),
                     size: md.as_ref().map(|m| m.len()).unwrap_or(0),
@@ -138,5 +163,53 @@ pub fn delete_paths(paths: Vec<PathBuf>, permanent: bool) -> Msg {
         text,
         error,
         refresh: true,
+    }
+}
+
+#[cfg(all(test, windows))]
+mod hidden_attr_tests {
+    use super::*;
+
+    #[test]
+    fn windows_hidden_attribute_is_detected() {
+        let dir = std::env::temp_dir().join(format!(
+            "skynet-files-hidden-probe-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let plain = dir.join("plain-probe.txt");
+        let hidden = dir.join("hidden-probe.txt");
+        std::fs::write(&plain, b"x").unwrap();
+        std::fs::write(&hidden, b"x").unwrap();
+
+        let attrib = std::env::var_os("SystemRoot")
+            .map(|root| std::path::PathBuf::from(root).join("System32").join("attrib.exe"))
+            .unwrap_or_else(|| std::path::PathBuf::from("attrib"));
+        let status = std::process::Command::new(attrib)
+            .arg("+h")
+            .arg(&hidden)
+            .status()
+            .expect("run attrib +h");
+        assert!(status.success(), "attrib +h failed");
+
+        let scan = match scan_dir(0, 1, dir.clone()) {
+            Msg::Dir(scan) => scan,
+            Msg::Notice { .. } => panic!("scan_dir returned Notice"),
+        };
+        let h = scan
+            .entries
+            .iter()
+            .find(|e| e.name == "hidden-probe.txt")
+            .expect("hidden probe entry");
+        let p = scan
+            .entries
+            .iter()
+            .find(|e| e.name == "plain-probe.txt")
+            .expect("plain probe entry");
+        assert!(h.hidden, "FILE_ATTRIBUTE_HIDDEN was not detected");
+        assert!(!p.hidden, "plain file marked hidden");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

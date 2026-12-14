@@ -143,8 +143,10 @@ const CJK_CANDIDATES: &[&str] = &[
     "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
     "/System/Library/Fonts/PingFang.ttc",
+    "C:\\Windows\\Fonts\\msyhl.ttc",
     "C:\\Windows\\Fonts\\msyh.ttc",
     "C:\\Windows\\Fonts\\msyh.ttf",
+    "C:\\Windows\\Fonts\\simhei.ttf",
 ];
 
 /// 小标题字（PhotoCraft 用 13.5 / 15）。egui 没有字重，位置留给将来换字体文件。

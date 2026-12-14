@@ -7,3 +7,5 @@
 # 交叉编译产物（35MB 的 exe 不进 git，用 scripts/build-windows.sh 重新生成）
 /dist/*.zip
 /dist/windows/*.exe
+/skynet-files-*.zip
+/skynet-files.patch

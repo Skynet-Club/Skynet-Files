@@ -9,9 +9,8 @@ ISC 许可，可商用、可修改、可再分发。
 
 1. **几何统一**：全部 24×24、描边 2、同一套圆头。缩到 16px 时线宽 1.33，
    和界面原先的 1.25 几乎一致，换过来版式不用动。
-2. **文件类型图标齐全**：`file-text` / `file-spreadsheet` / `file-image` /
-   `file-audio` / `file-video` / `file-code` / `file-archive` / `presentation`
-   是同一支笔画出来的，不是一个个凑的。
+2. **只管界面 chrome**：文件/目录图标全部来自 Windows Shell，
+   这里只保留工具栏、地址栏、菜单用的图标。
 3. **14px 下还能认**：形状极简。细节更多的套系（如 Tabler）在小尺寸会糊。
 4. **MIT / ISC**：可以内嵌进二进制，不用带许可证文件到用户机器上。
 

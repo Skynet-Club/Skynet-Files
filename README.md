@@ -1,96 +1,165 @@
-# 天网·文件管理器 / Skynet Files
+<p align="center">
+  <img src="docs/icon.png" width="96" height="96" alt="Skynet · Files icon">
+</p>
 
-**轻量、快速、键盘优先的双窗格文件管理器。**
+<h1 align="center">Skynet · Files / 天网·文件管理器</h1>
 
-不是安全软件，不做沙箱，不做全盘监控，也不记录“谁动过文件”。
-目标只有三个：**打开快、操作快、搬运快。**
+<p align="center">
+  <strong>Windows 10 / 11 · 中英双语 · 双窗格文件管理器</strong><br>
+  <strong>A bilingual, dual-pane file manager for Windows 10 / 11.</strong>
+</p>
 
-## 核心能力
+<p align="center">
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4">
+  <img alt="UI" src="https://img.shields.io/badge/UI-%E4%B8%AD%E6%96%87%20%2F%20English-2ea44f">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-2021-f74c00">
+  <img alt="License" src="https://img.shields.io/badge/license-MIT-blue">
+</p>
 
-- **单栏 / 双栏 / 三栏**：每栏独立地址、历史、选中项和视图模式，Tab 切换当前栏。
-- **Windows 系统图标**：文件夹、图片、HTML、DOCX、PDF、压缩包等统一使用资源管理器图标。
-- **资源管理器式地址栏**：逐级面包屑、系统图标、点击跳级、下拉最近路径，`Ctrl+L` / `Alt+D` 直接编辑。
-- **完整文件操作**：复制、剪切、粘贴、拖拽、重命名、新建目录、回收站删除、永久删除、撤销。
-- **多选**：`Ctrl+点击` 增减选择，`Shift+点击` 范围选择；所有选中的文件进入同一个搬运队列。
-- **内嵌终端**：`F4` 打开，默认 PowerShell 7 / Windows PowerShell 5.1 / cmd；终端跟随当前窗格目录。
-- **快速筛选与缩略图**：边输边筛；图片后台解码，目录枚举和缩略图不阻塞 UI。
-- **精致进度条**：大文件复制/移动时，底部状态栏显示速度、剩余大小、ETA、百分比和取消按钮。
+> **Platform / 平台：Windows 10 / 11**
+> 本项目面向 Windows 桌面文件管理，不追求跨平台文件管理器的功能对齐。
+> This project targets Windows desktop file management.
 
-## 性能设计
+---
 
-搬运引擎在 `crates/transfer`，独立于 UI：
+## 中文
 
-- Windows 优先使用 `CopyFileExW`，失败回退分块读写。
-- 同卷复制优先尝试块克隆（`FSCTL_DUPLICATE_EXTENTS_TO_FILE`），不重复搬字节。
-- 支持稀疏文件、长路径（`\\?\`）、跨卷移动。
-- 目录内文件并发复制；并发度按介质自适应：HDD 1–2，SSD / NVMe 4–16，小文件有独立上限。
-- 目录扫描、删除、撤销、复制/移动全部在后台线程执行，UI 主线程只轮询进度。
-- `Fast` 模式只搬运；`Verify` 模式边搬边算 SHA-256，跨卷移动强制校验。
-- 实测（本机 NVMe）：单文件约 1.9 GB/s，20 × 256 MB 约 2.3 GB/s，20000 × 4 KB 约 3000 files/s。
+**天网·文件管理器 / Skynet · Files** 是一个轻量、快速、键盘优先的双窗格文件管理器。内容层图标全部来自 Windows Shell，右键菜单使用资源管理器原生菜单，常用操作尽量与资源管理器保持一致。
 
-## 快捷键
+### 功能
 
-作用于当前窗格：
+- **单栏 / 双栏 / 三栏**：每栏独立地址、历史、选中项和视图模式。
+- **Windows 系统图标**：文件夹、图片、HTML、DOCX、PDF、压缩包等统一使用资源管理器图标；内容层不再内置自定义文件图标。
+- **资源管理器式地址栏**：逐级面包屑、系统图标、点击跳级、下拉最近路径；下拉宽度与地址栏一致并左右对齐。
+- **完整文件操作**：复制、剪切、粘贴、拖拽、重命名、新建文件夹、回收站删除、永久删除、撤销。
+- **系统剪贴板**：Windows `CF_HDROP`，可从资源管理器复制文件后直接粘进来，也可复制到资源管理器 / 微信 / 聊天工具。
+- **详情列表**：名称 / 大小 / 修改时间列头可点击排序，目录始终在文件前面。
+- **中 / En 切换**：标题栏右上角语言按钮，界面主文案与快捷键说明中英切换。
+- **快捷键帮助**：`F1` 或工具栏键盘图标，弹窗按分组列出全部快捷键。
+- **双击 / 回车打开**：文件和目录都走系统默认动作；没有关联时直接弹「打开方式」。
+- **内嵌终端**：`Ctrl + 反引号` 打开，跟随当前窗格目录。
+- **进度与速度**：大文件或文件夹搬运时显示百分比、速度、剩余大小、ETA 和取消。
+- **低内存占用**：OpenGL（glow）渲染后端；简单目录下专用工作集约 **56 MB**。系统图标与缩略图都有 LRU 上限。
 
-```text
-↑ / ↓              移动选中
-Enter              打开 / 进入目录
-Backspace          上一级
-Tab                切换窗格
-Alt+← / Alt+→      后退 / 前进
-Ctrl+L / Alt+D     编辑地址栏
-F2                 重命名
-F4                 内嵌终端
-F5                 复制到下一栏
-F6                 移动到下一栏
-F7                 新建目录
-F8                 移入回收站
-Shift+F8           永久删除
-Delete             移入回收站
-Ctrl+C / X / V     复制 / 剪切 / 粘贴
-Ctrl+Z             撤销
-Ctrl+A             全选
-Ctrl+R             刷新
-Ctrl+Shift+C       复制完整路径
-Ctrl+Shift+T       管理员终端
-```
+### 截图
 
-终端内保留标准组合键：`Ctrl+C`、`Ctrl+D`、`Ctrl+L` 等直接发给 shell。
+<p align="center">
+  <img src="docs/screenshots/main-zh.png" width="49%" alt="中文界面">
+  <img src="docs/screenshots/main-en.png" width="49%" alt="English UI">
+</p>
 
-## 构建
+| 快捷键帮助 / Shortcuts | 搬运进度 / Progress |
+|---|---|
+| <img src="docs/screenshots/shortcuts-zh.png" width="100%" alt="快捷键"> | <img src="docs/screenshots/progress.png" width="100%" alt="进度"> |
 
-Windows：
+<p align="center">
+  <img src="docs/screenshots/address-bar.png" width="72%" alt="地址栏下拉">
+</p>
+
+### 构建
+
+要求：Windows 10/11、Rust stable、Visual Studio Build Tools（MSVC）。
 
 ```powershell
 cargo build --release -p skynet-files
-cargo run --release -p skynet-files
+.\target\release\skynet-files.exe
 ```
 
-Linux：
+发布包与更新：
 
-```bash
-cargo build --release -p skynet-files
-./scripts/run-gui.sh
-```
+- https://github.com/Skynet-Club/skynet-files/releases
 
-测试：
+### 快捷键
+
+| 按键 | 操作 |
+|---|---|
+| `Enter` | 打开文件 / 进入目录 |
+| `Backspace` / `Alt+↑` | 上一级 |
+| `Alt+←` / `Alt+→` | 后退 / 前进 |
+| `F4` | 聚焦地址栏 |
+| `F5` / `Ctrl+R` | 刷新 |
+| `F6` / `Tab` | 切换窗格 |
+| `F1` | 快捷键帮助 |
+| `F11` | 全屏 |
+| `F2` | 重命名 |
+| `Ctrl+Shift+N` | 新建文件夹 |
+| `Ctrl+C` / `X` / `V` | 复制 / 剪切 / 粘贴 |
+| `Ctrl+A` / `Ctrl+Z` | 全选 / 撤销 |
+| `Delete` / `Shift+Delete` | 回收站 / 永久删除 |
+| `Alt+Enter` | 属性 |
+| `Ctrl+Shift+C` | 复制完整路径 |
+| `Ctrl + 反引号` | 内嵌终端 |
+| `Ctrl+F5` / `Ctrl+F6` | 复制 / 移动到下一栏 |
+
+---
+
+## English
+
+**Skynet · Files** is a lightweight, fast, keyboard-first dual-pane file manager for Windows 10/11. File icons come from the Windows Shell, the context menu is the native Explorer menu, and common interactions follow Explorer conventions.
+
+### Features
+
+- **One / two / three panes**: independent path, history, selection and view mode per pane.
+- **Windows shell icons**: folders, images, HTML, DOCX, PDF and archives use Explorer icons. No custom file-type icons in the content layer.
+- **Explorer-style address bar**: breadcrumbs, shell icons, click-to-jump, recent-path dropdown; the dropdown matches the address bar width and edges.
+- **Complete file operations**: copy, cut, paste, drag & drop, rename, new folder, recycle bin, permanent delete and undo.
+- **System clipboard**: writes Windows `CF_HDROP`; paste files copied in Explorer, or copy files into Explorer / WeChat / chat apps.
+- **Details list**: sortable Name / Size / Modified headers, directories first.
+- **中 / En switch**: language button at the top-right; main UI and shortcut help switch between Chinese and English.
+- **Shortcut help**: `F1` or the keyboard icon in the toolbar.
+- **Double-click / Enter**: opens files and enters folders via the system default action; no association opens the “Open with” dialog.
+- **Embedded terminal**: `Ctrl + backtick`; follows the active pane.
+- **Progress and speed**: percentage, throughput, remaining size, ETA and cancel for large transfers.
+- **Low memory**: OpenGL (glow) backend; about **56 MB** private working set on a simple directory. Shell icons and thumbnails use bounded LRU caches.
+
+### Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/main-en.png" width="49%" alt="English UI">
+  <img src="docs/screenshots/main-zh.png" width="49%" alt="Chinese UI">
+</p>
+
+| Shortcuts | Progress |
+|---|---|
+| <img src="docs/screenshots/shortcuts-en.png" width="100%" alt="Keyboard shortcuts"> | <img src="docs/screenshots/progress.png" width="100%" alt="Transfer progress"> |
+
+### Build
+
+Requirements: Windows 10/11, Rust stable, Visual Studio Build Tools (MSVC).
 
 ```powershell
-cargo test -p skynet-files
+cargo build --release -p skynet-files
+.\target\release\skynet-files.exe
 ```
 
-## 目录
+Releases:
 
-```text
-crates/gui       界面、窗格、地址栏、终端、系统图标
-crates/transfer  复制/移动引擎、并发、校验、块克隆
-crates/core      平台时间与基础模型
-docs/            界面规范与使用说明
-scripts/         构建、桌面安装、运行脚本
-```
+- https://github.com/Skynet-Club/skynet-files/releases
 
-## 边界
+### Keyboard shortcuts
 
-- 不记录文件访问历史，不做 AI 审计，不维护账本。
-- 不拦截、不隔离、不做安全防护。
-- 不追求“替代资源管理器”的全部功能；只把日常文件管理做轻、做快、做顺手。
+| Key | Action |
+|---|---|
+| `Enter` | Open file / enter folder |
+| `Backspace` / `Alt+↑` | Up one level |
+| `Alt+←` / `Alt+→` | Back / forward |
+| `F4` | Focus address bar |
+| `F5` / `Ctrl+R` | Refresh |
+| `F6` / `Tab` | Switch pane |
+| `F1` | Keyboard shortcuts |
+| `F11` | Fullscreen |
+| `F2` | Rename |
+| `Ctrl+Shift+N` | New folder |
+| `Ctrl+C` / `X` / `V` | Copy / cut / paste |
+| `Ctrl+A` / `Ctrl+Z` | Select all / undo |
+| `Delete` / `Shift+Delete` | Recycle bin / delete permanently |
+| `Alt+Enter` | Properties |
+| `Ctrl+Shift+C` | Copy full path |
+| `Ctrl + backtick` | Embedded terminal |
+| `Ctrl+F5` / `Ctrl+F6` | Copy / move to next pane |
+
+---
+
+## License
+
+MIT

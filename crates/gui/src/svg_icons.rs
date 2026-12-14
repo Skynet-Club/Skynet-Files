@@ -4,9 +4,9 @@
 //!
 //! 1. **几何是同一套**。24×24 视图框、描边 2、圆头圆角接头。缩到 16px 时
 //!    线宽正好 1.33，和我们原先手画的 1.25 几乎一样，所以换过来版式不用动。
-//! 2. **文件类型图标齐全**。`file-text` / `file-spreadsheet` / `file-image` /
-//!    `file-audio` / `file-video` / `file-code` / `file-archive` / `presentation`
-//!    是同一支笔画出来的，不是我一个个凑的——凑的必然有的粗有的细。
+//! 2. **只管界面图标**。文件/目录图标不在这里画，
+//!    全部交给 Windows Shell（资源管理器同款）。这里只保留
+//!    工具栏、地址栏、菜单这些 chrome 图标。
 //! 3. **14px 下还能认**。Lucide 的形状极简，Tabler 那种细节更多的在小尺寸下会糊。
 //!
 //! 渲染方式：内嵌 SVG 源码 → resvg 光栅化到目标像素 → 染成纯白 + 原 alpha →
@@ -22,23 +22,6 @@ use egui::{Color32, Context, Painter, Rect, TextureHandle, pos2};
 
 /// 图标源码表。加图标就在这儿加一行，别去别处硬编码路径。
 const SOURCES: &[(&str, &str)] = &[
-    // —— 文件与目录 ——
-    ("folder", include_str!("../assets/icons/folder.svg")),
-    ("file-text", include_str!("../assets/icons/file-text.svg")),
-    (
-        "file-spreadsheet",
-        include_str!("../assets/icons/file-spreadsheet.svg"),
-    ),
-    ("file-image", include_str!("../assets/icons/file-image.svg")),
-    ("file-audio", include_str!("../assets/icons/file-audio.svg")),
-    ("file-video", include_str!("../assets/icons/file-video.svg")),
-    ("file-code", include_str!("../assets/icons/file-code.svg")),
-    (
-        "file-archive",
-        include_str!("../assets/icons/file-archive.svg"),
-    ),
-    ("file", include_str!("../assets/icons/file.svg")),
-    ("presentation", include_str!("../assets/icons/presentation.svg")),
     // —— 工具栏 ——
     ("undo-2", include_str!("../assets/icons/undo-2.svg")),
     ("copy", include_str!("../assets/icons/copy.svg")),
@@ -53,6 +36,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("link", include_str!("../assets/icons/link.svg")),
     ("lock", include_str!("../assets/icons/lock.svg")),
     ("refresh-cw", include_str!("../assets/icons/refresh-cw.svg")),
+    ("keyboard", include_str!("../assets/icons/keyboard.svg")),
     ("layout-grid", include_str!("../assets/icons/layout-grid.svg")),
     ("list", include_str!("../assets/icons/list.svg")),
     ("search", include_str!("../assets/icons/search.svg")),
@@ -364,16 +348,6 @@ mod tests {
     fn every_name_used_by_the_ui_exists() {
         // 与 main.rs 里的调用一一对应，加新图标时两边都要改
         const USED: &[&str] = &[
-            "folder",
-            "file-text",
-            "file-spreadsheet",
-            "file-image",
-            "file-audio",
-            "file-video",
-            "file-code",
-            "file-archive",
-            "file",
-            "presentation",
             "undo-2",
             "copy",
             "scissors",
@@ -384,6 +358,7 @@ mod tests {
             "link",
             "lock",
             "refresh-cw",
+            "keyboard",
             "layout-grid",
             "list",
             "search",
@@ -406,7 +381,7 @@ mod tests {
     /// 混进任何其他颜色，tint 之后都会出现偏暗的边，且很难查到源头。
     #[test]
     fn rendered_icons_are_white() {
-        let img = render("folder", 16).unwrap();
+        let img = render("copy", 16).unwrap();
         for p in &img.pixels {
             assert_eq!(
                 (p.r(), p.g(), p.b(), p.a()),

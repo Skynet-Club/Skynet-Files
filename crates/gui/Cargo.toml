@@ -1,6 +1,8 @@
 [package]
 name = "skynet-files"
-description = "天网·文件管理器 — 轻量双窗格文件管理器"
+description = "Skynet · Files"
+repository = "https://github.com/Skynet-Club/skynet-files"
+readme = "../../README.md"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,7 +15,7 @@ path = "src/main.rs"
 [dependencies]
 skyarchive = { path = "../core" }
 skyarchive-transfer = { path = "../transfer" }
-eframe = "0.36"
+eframe = { version = "0.36", default-features = false, features = ["accesskit", "default_fonts", "links", "glow", "wayland", "x11"] }
 egui = "0.36"
 serde_json.workspace = true
 # 和账本用同一个哈希算法：搬运校验和账本记录能对得上，不用另造一套
@@ -37,8 +39,8 @@ winresource = "0.1.34"
 # 这个 crate 内部用 IFileOperation，行为干净。
 [target.'cfg(windows)'.dependencies]
 trash = "5"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_Controls", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 # 系统托盘。要求「创建它的那个线程上有事件循环」——
 # Windows 是 win32 消息循环，winit 主线程已经有。
 tray-icon = "0.19"

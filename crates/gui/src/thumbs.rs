@@ -23,7 +23,7 @@ const MAX_SIDE: u32 = 128;
 
 /// 缓存上限（张）。超过就丢最早用过的——一个目录翻完再翻回来会重解，
 /// 但比无限吃内存好。
-const CACHE_MAX: usize = 600;
+const CACHE_MAX: usize = 240;
 
 pub enum ThumbState {
     Ready(egui::TextureHandle),

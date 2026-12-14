@@ -220,7 +220,7 @@ pub fn run_job(
                     cancelled = true;
                     break;
                 }
-                problems.push(format!("{name_str}：{e}"));
+                problems.push(format!("{} → {}：{e}", src.display(), target.display()));
             }
         }
     }
@@ -342,6 +342,30 @@ fn copy_one(
         Kind::Move => move_paced(src, target, mode, phase, progress, verify_progress, cancel),
     }
 }
+/// 统计一个文件或整棵目录的字节数（不计符号链接）。
+/// 进度条需要分母；文件夹不给分母就只能一直 0%。
+fn path_bytes(p: &Path) -> u64 {
+    let Ok(md) = std::fs::symlink_metadata(p) else {
+        return 0;
+    };
+    if md.file_type().is_symlink() {
+        return 0;
+    }
+    if md.is_file() {
+        return md.len();
+    }
+    if md.is_dir() {
+        let mut total = 0u64;
+        if let Ok(rd) = std::fs::read_dir(p) {
+            for e in rd.flatten() {
+                total = total.saturating_add(path_bytes(&e.path()));
+            }
+        }
+        return total;
+    }
+    0
+}
+
 fn worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>) {
     while let Ok(job) = rx.recv() {
         let kind = job.kind;
@@ -351,15 +375,12 @@ fn worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>) {
             .unwrap_or_else(|_| Arc::new(AtomicBool::new(false)));
         cancel.store(false, Ordering::Relaxed);
 
-        // 统计：文件逐个 stat 拿大小；目录不计（递归数一棵大目录可能比搬它还慢，
-        // 而进度条的意义是「在动」，不是精确到字节）
+        // 得把目录里的文件也算进总量：否则拖一个文件夹进来时
+        // bytes_total = 0，进度条只能看 items_done，而 items_total = 1，
+        // 于是一直 0%，直到整个文件夹搬完才跳到 100%。
         let mut bytes_total = 0u64;
         for p in &job.paths {
-            if let Ok(md) = std::fs::metadata(p) {
-                if md.is_file() {
-                    bytes_total += md.len();
-                }
-            }
+            bytes_total += path_bytes(p);
         }
 
         if let Ok(mut g) = shared.lock() {
@@ -513,6 +534,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn directory_total_bytes_counts_nested_files() {
+        let d = tmpdir("path-bytes");
+        let sub = d.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(d.join("a.bin"), vec![0u8; 100]).unwrap();
+        std::fs::write(sub.join("b.bin"), vec![0u8; 200]).unwrap();
+        std::fs::write(sub.join("c.bin"), vec![0u8; 300]).unwrap();
+        assert_eq!(path_bytes(&d), 600, "directory bytes must include nested files");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// 大文件走的是分块那条路（不是 fs::copy），内容必须一字节不差。

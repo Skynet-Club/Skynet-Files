@@ -168,29 +168,27 @@ pub fn trash(p: &Path) -> std::io::Result<()> {
     }
 }
 
-/// 把一组文件放进剪贴板，格式是 `text/uri-list`
-/// （`file:///home/a.txt` 每行一个，CRLF 分隔）。
+/// 把一组文件放进系统剪贴板。
 ///
-/// 为什么是这条路：真拖放（XDND / Wayland data-source）需要窗口库发起，
-/// 而 winit 只实现「接收别人拖进来的文件」，没有「把文件拖出去」。
-/// 剪贴板是当前技术栈上唯一能把文件交给别的应用的通道——
-/// 用户在微信输入框里 Ctrl+V，等于完成同一件事。
+/// Windows 写 `CF_HDROP`：资源管理器、微信、聊天工具都认这个格式，
+/// 右键菜单也会因为剪贴板里有文件而出现「粘贴」。
+/// Linux 仍然写 `text/uri-list`，给 wl-copy / xclip 用。
 ///
-/// 用 wl-copy / xclip 而不是在进程内持有剪贴板：剪贴板的数据要由一个
-/// 长期存活的进程提供，而我们的窗口不一定一直在。`wl-copy` 会 fork 到后台
-/// 继续供给数据，这正是要的行为。
-pub fn copy_files_to_clipboard(paths: &[std::path::PathBuf]) -> Result<(), String> {
+/// `cut` 只对 Windows 有意义：用 `Preferred DropEffect` 告诉资源管理器
+/// 这次是移动而不是复制。应用内的剪切状态仍然由界面层自己维护。
+pub fn copy_files_to_clipboard(paths: &[std::path::PathBuf], cut: bool) -> Result<(), String> {
     if paths.is_empty() {
         return Err("没有文件".into());
     }
-    // uri-list 的规范要求 CRLF，每行一个绝对 file:// URI
-    let list: String = paths
-        .iter()
-        .map(|p| format!("file://{}\r\n", p.display()))
-        .collect();
 
     #[cfg(target_os = "linux")]
     {
+        let _ = cut;
+        // uri-list 的规范要求 CRLF，每行一个绝对 file:// URI
+        let list: String = paths
+            .iter()
+            .map(|p| format!("file://{}\r\n", p.display()))
+            .collect();
         use std::io::Write;
         use std::process::{Command, Stdio};
 
@@ -226,57 +224,434 @@ pub fn copy_files_to_clipboard(paths: &[std::path::PathBuf]) -> Result<(), Strin
 
     #[cfg(target_os = "macos")]
     {
-        let _ = &list;
+        let _ = cut;
         return Err("macOS 版还没做".into());
     }
 
     #[cfg(target_os = "windows")]
     {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
-
-        // Windows 的「文件剪贴板」是 CF_HDROP 格式，要自己调 Win32 写——
-        // 那条路没做（见 README 的已知限制）。这里退一步写**路径文本**：
-        // 粘到记事本、聊天框里能看到路径，比什么都不做强，
-        // 但粘到资源管理器里不会变成文件，这一点要老实。
-        //
-        // 用 clip.exe：Windows 自带，不额外起解释器。
-        // 不用 powershell 做同一件事——文件管理器去起 PowerShell
-        // 在国产杀软的启发式里是高风险动作（回收站那块已经踩过）。
-        // list 是 uri-list 那种格式，Windows 这边不用它（写的是路径文本）
-        let _ = &list;
-        let text: String = paths
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect::<Vec<_>>()
-            .join("\r\n");
-        let mut child = Command::new("clip")
-            .stdin(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("起不来 clip：{e}"))?;
-        {
-            let stdin = child.stdin.as_mut().ok_or("拿不到 stdin")?;
-            stdin
-                .write_all(text.as_bytes())
-                .map_err(|e| format!("写入失败：{e}"))?;
-        }
-        child.stdin.take();
-        let _ = child.wait();
-        return Err("已复制路径文本；Windows 上的「文件剪贴板」还没做".into());
+        windows_clipboard::write_files(paths, cut)
     }
 }
 
-/// 用系统默认程序打开一个路径（文件或目录）。
-pub fn open_path(p: &Path) {
-    #[cfg(target_os = "linux")]
-    let _ = std::process::Command::new("xdg-open").arg(p).spawn();
-    #[cfg(target_os = "macos")]
-    let _ = std::process::Command::new("open").arg(p).spawn();
+/// 从系统剪贴板读回文件列表，以及这次是不是剪切。
+///
+/// 读不到、不是文件剪贴板都返回 None。Windows 上这条路径让
+/// 资源管理器里 Ctrl+C 的文件能直接在我们的窗口里 Ctrl+V。
+pub fn clipboard_files() -> Option<(Vec<std::path::PathBuf>, bool)> {
     #[cfg(target_os = "windows")]
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", ""])
+    {
+        return windows_clipboard::read_files();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+/// 系统剪贴板里现在有没有文件。工具栏用它点亮「粘贴」。
+pub fn clipboard_has_files() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        return windows_clipboard::has_files();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+/// 剪贴板序号。写剪贴板时记下来，剪切搬完后只清自己写的那一份，
+/// 不误删用户在别的程序里刚复制的东西。
+pub fn clipboard_sequence() -> Option<u32> {
+    #[cfg(target_os = "windows")]
+    {
+        return windows_clipboard::sequence();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+/// 如果剪贴板还是我们写的那一份（序号没变），就清空它。
+pub fn clear_files_clipboard_if_sequence(expected: Option<u32>) {
+    #[cfg(target_os = "windows")]
+    {
+        windows_clipboard::clear_if_sequence(expected);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = expected;
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod windows_clipboard {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::PathBuf;
+
+    use windows::core::{BOOL, PCWSTR};
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, POINT};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+        IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_MOVE};
+    use windows::Win32::UI::Shell::{DragQueryFileW, DROPFILES, HDROP};
+
+    pub(super) fn write_files(paths: &[PathBuf], cut: bool) -> Result<(), String> {
+        let hdrop = hdrop_bytes(paths);
+        let _clip = ClipboardOpen::new()?;
+        unsafe { EmptyClipboard() }.map_err(|e| format!("清空剪贴板失败：{e}"))?;
+        set_bytes(CF_HDROP.0 as u32, &hdrop)?;
+
+        // Preferred DropEffect：剪切要明确告诉资源管理器「这是移动」。
+        if let Ok(fmt) = preferred_drop_effect_format() {
+            if fmt != 0 {
+                let effect = if cut { DROPEFFECT_MOVE.0 } else { DROPEFFECT_COPY.0 };
+                set_bytes(fmt, &effect.to_ne_bytes())?;
+            }
+        }
+
+        // 路径文本作为附加格式：粘到记事本、聊天框里也能看到路径。
+        // 失败不影响 CF_HDROP 本身，所以忽略。
+        let text = path_text_bytes(paths);
+        let _ = set_bytes(CF_UNICODETEXT.0 as u32, &text);
+        Ok(())
+    }
+
+    pub(super) fn read_files() -> Option<(Vec<PathBuf>, bool)> {
+        if unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32) }.is_err() {
+            return None;
+        }
+        let clip = ClipboardOpen::new().ok()?;
+        let handle = unsafe { GetClipboardData(CF_HDROP.0 as u32) }.ok()?;
+        let hdrop = HDROP(handle.0);
+        let count = unsafe { DragQueryFileW(hdrop, u32::MAX, None) };
+        if count == 0 {
+            return None;
+        }
+
+        let mut paths = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let len = unsafe { DragQueryFileW(hdrop, i, None) };
+            if len == 0 {
+                continue;
+            }
+            let mut buf = vec![0u16; len as usize + 1];
+            let got = unsafe { DragQueryFileW(hdrop, i, Some(&mut buf)) };
+            if got == 0 {
+                continue;
+            }
+            buf.truncate(got as usize);
+            paths.push(PathBuf::from(std::ffi::OsString::from_wide(&buf)));
+        }
+
+        let cut = read_drop_effect(&clip).unwrap_or(false);
+        if paths.is_empty() {
+            None
+        } else {
+            Some((paths, cut))
+        }
+    }
+
+    pub(super) fn has_files() -> bool {
+        unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32) }.is_ok()
+    }
+
+    pub(super) fn sequence() -> Option<u32> {
+        Some(unsafe { GetClipboardSequenceNumber() })
+    }
+
+    pub(super) fn clear_if_sequence(expected: Option<u32>) {
+        let Some(expected) = expected else { return };
+        if sequence() != Some(expected) {
+            return;
+        }
+        if let Ok(_clip) = ClipboardOpen::new() {
+            let _ = unsafe { EmptyClipboard() };
+        }
+    }
+
+    fn read_drop_effect(_clip: &ClipboardOpen) -> Option<bool> {
+        let fmt = preferred_drop_effect_format().ok()?;
+        if fmt == 0 {
+            return None;
+        }
+        let handle = unsafe { GetClipboardData(fmt) }.ok()?;
+        let mem = HGLOBAL(handle.0);
+        let ptr = unsafe { GlobalLock(mem) } as *const u32;
+        if ptr.is_null() {
+            return None;
+        }
+        let effect = unsafe { ptr.read_unaligned() };
+        let _ = unsafe { GlobalUnlock(mem) };
+        Some(effect & DROPEFFECT_MOVE.0 != 0)
+    }
+
+    fn preferred_drop_effect_format() -> Result<u32, String> {
+        let name: Vec<u16> = "Preferred DropEffect\0".encode_utf16().collect();
+        let fmt = unsafe { RegisterClipboardFormatW(PCWSTR(name.as_ptr())) };
+        if fmt == 0 {
+            Err("注册 Preferred DropEffect 格式失败".into())
+        } else {
+            Ok(fmt)
+        }
+    }
+
+    fn hdrop_bytes(paths: &[PathBuf]) -> Vec<u8> {
+        let mut wide: Vec<u16> = Vec::new();
+        for p in paths {
+            wide.extend(p.as_os_str().encode_wide());
+            wide.push(0);
+        }
+        wide.push(0); // DROPFILES 的路径列表以双 NUL 结尾
+
+        let header = DROPFILES {
+            pFiles: std::mem::size_of::<DROPFILES>() as u32,
+            pt: POINT::default(),
+            fNC: BOOL(0),
+            fWide: BOOL(1),
+        };
+        let offset = std::mem::size_of::<DROPFILES>();
+        let mut bytes = vec![0u8; offset + wide.len() * 2];
+        unsafe {
+            std::ptr::write_unaligned(bytes.as_mut_ptr() as *mut DROPFILES, header);
+        }
+        for (i, w) in wide.iter().enumerate() {
+            let at = offset + i * 2;
+            bytes[at..at + 2].copy_from_slice(&w.to_ne_bytes());
+        }
+        bytes
+    }
+
+    fn path_text_bytes(paths: &[PathBuf]) -> Vec<u8> {
+        let mut wide: Vec<u16> = Vec::new();
+        for (i, p) in paths.iter().enumerate() {
+            if i > 0 {
+                wide.push(b'\r' as u16);
+                wide.push(b'\n' as u16);
+            }
+            wide.extend(p.as_os_str().encode_wide());
+        }
+        wide.push(0);
+        let mut bytes = Vec::with_capacity(wide.len() * 2);
+        for w in wide {
+            bytes.extend_from_slice(&w.to_ne_bytes());
+        }
+        bytes
+    }
+
+    fn set_bytes(format: u32, bytes: &[u8]) -> Result<(), String> {
+        let mem = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) }
+            .map_err(|e| format!("分配剪贴板内存失败：{e}"))?;
+        let ptr = unsafe { GlobalLock(mem) } as *mut u8;
+        if ptr.is_null() {
+            let _ = unsafe { GlobalFree(Some(mem)) };
+            return Err("锁定剪贴板内存失败".into());
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+            let _ = GlobalUnlock(mem);
+        }
+        if let Err(e) = unsafe { SetClipboardData(format, Some(HANDLE(mem.0))) } {
+            let _ = unsafe { GlobalFree(Some(mem)) };
+            return Err(format!("写入剪贴板失败：{e}"));
+        }
+        Ok(())
+    }
+
+    struct ClipboardOpen;
+
+    impl ClipboardOpen {
+        fn new() -> Result<Self, String> {
+            let mut last = None;
+            for _ in 0..10 {
+                match unsafe { OpenClipboard(None) } {
+                    Ok(()) => return Ok(Self),
+                    Err(e) => {
+                        last = Some(e);
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                    }
+                }
+            }
+            Err(format!(
+                "剪贴板被其他程序占用：{}",
+                last.map(|e| e.to_string()).unwrap_or_default()
+            ))
+        }
+    }
+
+    impl Drop for ClipboardOpen {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseClipboard();
+            }
+        }
+    }
+}
+/// 用系统默认程序打开一个路径（文件或目录）。
+#[cfg(windows)]
+pub fn show_properties(p: &Path) -> Result<(), String> {
+    use std::mem::{size_of, zeroed};
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{
+        ShellExecuteExW, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb: Vec<u16> = "properties\0".encode_utf16().collect();
+    let file: Vec<u16> = p
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut info: SHELLEXECUTEINFOW = unsafe { zeroed() };
+    info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_INVOKEIDLIST;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.nShow = SW_SHOWNORMAL;
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        Err(format!(
+            "打开属性失败：{}",
+            std::io::Error::last_os_error()
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+pub fn show_properties(_p: &Path) -> Result<(), String> {
+    Err("当前平台不支持属性面板".into())
+}
+
+/// 用系统默认程序打开一个文件。/// 用系统默认程序打开一个文件。
+///
+/// Windows 上直接走 `ShellExecuteW("open")`，和 Explorer 双击同一条路。
+/// 不用 `cmd /C start`：那个路径在部分杀软/沙箱里会被拦，
+/// 而且失败也拿不到真正的错误码。
+#[cfg(windows)]
+pub fn assoc_executable(p: &Path) -> Option<String> {
+    use windows_sys::Win32::UI::Shell::{AssocQueryStringW, ASSOCF_NONE, ASSOCSTR_EXECUTABLE};
+
+    let ext = format!(".{}", p.extension()?.to_string_lossy());
+    let ext_w: Vec<u16> = ext.encode_utf16().chain(std::iter::once(0)).collect();
+    let verb_w: Vec<u16> = "open\0".encode_utf16().collect();
+    let mut buf = vec![0u16; 1024];
+    let mut len = buf.len() as u32;
+    let hr = unsafe {
+        AssocQueryStringW(
+            ASSOCF_NONE,
+            ASSOCSTR_EXECUTABLE,
+            ext_w.as_ptr(),
+            verb_w.as_ptr(),
+            buf.as_mut_ptr(),
+            &mut len,
+        )
+    };
+    if hr < 0 {
+        return None;
+    }
+    let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    Some(String::from_utf16_lossy(&buf[..n]))
+}
+
+#[cfg(windows)]
+pub fn needs_open_with(p: &Path) -> bool {
+    let exe = assoc_executable(p).unwrap_or_default().to_ascii_lowercase();
+    exe.is_empty() || exe.ends_with("openwith.exe")
+}
+
+#[cfg(not(windows))]
+pub fn needs_open_with(_p: &Path) -> bool {
+    true
+}
+
+#[cfg(windows)]
+fn open_with_dialog(p: &Path) -> Result<(), String> {
+    std::process::Command::new("rundll32.exe")
+        .arg("shell32.dll,OpenAs_RunDLL")
         .arg(p)
-        .spawn();
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("打开方式对话框起不来：{e}"))
+}
+
+/// 用系统默认程序打开一个文件。
+///
+/// Windows 上直接走 `ShellExecuteW("open")`，和 Explorer 双击同一条路。
+/// 没有默认关联（系统会把执行文件指向 OpenWith.exe）时，
+/// 直接弹「打开方式」对话框，而不是报一个看不懂的 0x80070005。
+#[cfg(windows)]
+pub fn open_path(p: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let exe = assoc_executable(p).unwrap_or_default();
+    let lower = exe.to_ascii_lowercase();
+    if exe.is_empty() || lower.ends_with("openwith.exe") {
+        return open_with_dialog(p);
+    }
+
+    let file: Vec<u16> = p
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let run = |verb: &str| -> isize {
+        let op: Vec<u16> = verb.encode_utf16().chain(std::iter::once(0)).collect();
+        (unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        }) as isize
+    };
+
+    let first = run("open");
+    if first > 32 {
+        return Ok(());
+    }
+    let second = run("openas");
+    if second > 32 {
+        return Ok(());
+    }
+    open_with_dialog(p).map_err(|e| {
+        let why = match first {
+            0 => "内存不足",
+            2 => "文件不存在",
+            3 => "路径不存在",
+            5 => "拒绝访问（系统或安全软件拦截）",
+            26 => "文件被占用",
+            27 | 28 | 29 | 30 => "文件关联不完整或等待超时",
+            31 => "没有关联程序",
+            32 => "关联程序的 DLL 找不到",
+            _ => "未知错误",
+        };
+        format!("打开失败：{why}（ShellExecute {first}）；{e}")
+    })
+}
+
+#[cfg(not(windows))]
+pub fn open_path(p: &Path) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    let prog = "xdg-open";
+    #[cfg(target_os = "macos")]
+    let prog = "open";
+    std::process::Command::new(prog)
+        .arg(p)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("起不来 {prog}：{e}"))
 }
 
 /// 用系统默认浏览器打开网址。
