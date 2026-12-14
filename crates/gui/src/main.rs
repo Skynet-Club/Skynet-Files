@@ -64,7 +64,7 @@ const FOOT_H: f32 = 30.0;
 
 // ——————————————————————————— 来源分类 ———————————————————————————
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Origin {
     System,
     Personal,
@@ -111,6 +111,22 @@ fn classify_windows(path: &Path) -> Origin {
     let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
     let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
 
+    // 非系统盘上的常见安装目录：D:\\Programs、D:\\Program Files 等。
+    // 只认根目录下的这一层，避免把用户自己的 \\Projects\\Programs 误判成软件。
+    let drive_root_install = {
+        let mut parts = raw.splitn(3, '\\');
+        let drive = parts.next().unwrap_or("");
+        let first = parts.next().unwrap_or("");
+        drive.len() == 2
+            && drive.ends_with(':')
+            && matches!(
+                first,
+                "programs" | "program files" | "program files (x86)" | "apps" | "applications" | "software"
+            )
+    };
+    if drive_root_install {
+        return Origin::Software;
+    }
     let software = [
         pf.as_str(),
         pf86.as_str(),
@@ -6560,6 +6576,23 @@ fn user_name() -> String {
 mod filter_qa {
     use super::*;
     use std::time::{Duration, SystemTime};
+
+    #[cfg(windows)]
+    #[test]
+    fn drive_root_programs_is_software() {
+        assert_eq!(
+            classify_windows(Path::new("D:\\Programs\\SomeApp\\app.exe")),
+            Origin::Software
+        );
+        assert_eq!(
+            classify_windows(Path::new("D:\\Program Files\\SomeApp")),
+            Origin::Software
+        );
+        assert_eq!(
+            classify_windows(Path::new("D:\\Users\\me\\Programs\\x")),
+            Origin::Personal
+        );
+    }
 
     fn ent(name: &str, hidden: bool, origin: Origin, age: Option<Duration>) -> Entry {
         Entry {
