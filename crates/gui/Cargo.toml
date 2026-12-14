@@ -15,7 +15,7 @@ path = "src/main.rs"
 [dependencies]
 skyarchive = { path = "../core" }
 skyarchive-transfer = { path = "../transfer" }
-eframe = { version = "0.36", default-features = false, features = ["accesskit", "default_fonts", "links", "glow", "wgpu", "wayland", "x11"] }
+eframe = { version = "0.36", default-features = false, features = ["default_fonts", "links", "glow", "wgpu", "wayland", "x11"] }
 egui = "0.36"
 serde_json.workspace = true
 # 和账本用同一个哈希算法：搬运校验和账本记录能对得上，不用另造一套

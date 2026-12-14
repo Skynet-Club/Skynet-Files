@@ -153,6 +153,10 @@ pub fn copy_path(
     }
 
     if smd.is_dir() {
+        // junction / reparse point 不追内容：它本身就是一个链。
+        if is_reparse_point(&smd) {
+            return Ok(());
+        }
         fs::create_dir_all(dst)?;
         for entry in fs::read_dir(src)? {
             if cancel.load(Ordering::Relaxed) {
@@ -923,6 +927,18 @@ struct FileJob {
 
 /// 扫描一棵树，得到「要建哪些目录、要复制哪些文件、要处理哪些链接」。
 /// 只为并行复制准备；单文件复制不需要这一步。
+#[cfg(windows)]
+fn is_reparse_point(md: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_md: &fs::Metadata) -> bool {
+    false
+}
+
 fn build_plan(src: &Path, dst: &Path, plan: &mut Plan, cancel: &AtomicBool) -> io::Result<()> {
     if cancel.load(Ordering::Relaxed) {
         return Err(interrupted());
@@ -930,6 +946,10 @@ fn build_plan(src: &Path, dst: &Path, plan: &mut Plan, cancel: &AtomicBool) -> i
     let smd = fs::symlink_metadata(src)?;
     if smd.file_type().is_symlink() {
         plan.links.push((src.to_path_buf(), dst.to_path_buf()));
+        return Ok(());
+    }
+    // 跳过 junction / reparse point：否则会跟着循环链一直往下走。
+    if is_reparse_point(&smd) {
         return Ok(());
     }
     if smd.is_dir() {

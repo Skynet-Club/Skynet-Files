@@ -1039,6 +1039,26 @@ impl App {
         if std::env::var("SKYARC_ELEVATE").is_ok() {
             app.elevate_prompt = true;
         }
+        if std::env::var("SKYARC_RENAME").is_ok() {
+            app.load_all_sync();
+            if let Some(e) = app.panes[0].entries.first() {
+                app.panes[0].cursor = Some(0);
+                app.renaming = Some(Renaming {
+                    side: 0,
+                    idx: 0,
+                    text: e.name.clone(),
+                });
+            }
+        }
+        if std::env::var("SKYARC_PERM").is_ok() {
+            app.load_all_sync();
+            app.perm = Some(PermDialog {
+                path: app.panes[0].cwd.clone(),
+                mode: 0,
+                owner: "Windows ACL".into(),
+                group: "不使用 rwx".into(),
+            });
+        }
         // QA 旋钮：SKYARC_TERM=1 启动就开内嵌终端；SKYARC_TERM_CMD="ls" 再敲一条命令。
         // QA 旋钮：SKYARC_CONFIRM_CLOSE=1 直接把「有活干时关窗」那个框摆出来。
         // 它本来只在搬运进行中才出现，而搬运是一瞬间的事，截图流程等不到。
@@ -2387,7 +2407,6 @@ impl eframe::App for App {
         // 统一的标准不是「都没线」，是「有线的地方长一个样」。
         {
             let ppp = ui.ctx().pixels_per_point();
-            let title_h = ((TITLE_H * ppp).round() / ppp).max(TITLE_H);
             let scr = ui.ctx().content_rect();
             // 1 **物理**像素。全套只用这一个粗细：
             // 写 2.0 会在 1.33 缩放下画成 3 个物理像素，和别处的 1px 差一倍。
@@ -2419,14 +2438,9 @@ impl eframe::App for App {
             bar(x0, y0, seam, h, theme::FRAME);            // 左（贯穿四段）
             bar(x1 - seam, y0, seam, h, theme::FRAME);     // 右（贯穿四段）
 
-            // 标题栏和工具栏之间、工具栏和文件区之间，各有一道
-            // egui 在相邻 Panel 之间留的 1px 缝，露出的都是 DOCK(#1e)，
-            // 和别处 SEAM(#4a) 的线差一个灰阶——摆在一起看就是两种颜色的线。
-            // 两条都盖成 SEAM。
-            bar(x0, snap(scr.min.y + title_h), w, seam, theme::SEAM);
-            let chrome_bottom =
-                snap(scr.min.y + ((TITLE_H + TOOLS_H) * ppp).round() / ppp);
-            bar(x0, chrome_bottom, w, seam, theme::SEAM);
+            // 标题栏/工具栏上下两条黑线已删除：
+            // 它们画在 Middle 层、又晚于权限窗口，会压在弹层上面，
+            // 看着像两道黑分隔线横穿对话框。面板自带的 1px 缝已经够用。
         }
 
         self.draw_close_confirm(ui.ctx());
@@ -2436,6 +2450,8 @@ impl eframe::App for App {
         let mut navs: Vec<(usize, PathBuf)> = Vec::new();
         let mut hists: Vec<(usize, isize)> = Vec::new();
         let mut rename_req: Option<(usize, usize)> = None;
+        let mut rename_commit_req = false;
+        let mut rename_cancel_req = false;
         let mut ctx_req: Option<(usize, usize, Pos2)> = None;
         let mut open_req: Option<PathBuf> = None;
 
@@ -2522,11 +2538,13 @@ impl eframe::App for App {
                             egui::Layout::top_down(Align::Min),
                             |ui| {
                                 out = Some(pane_ui(
+                                    i,
                                     &mut panes[i],
                                     &vis_all[i],
                                     f,
                                     active == i,
                                     lang,
+                                    &mut self.renaming,
                                     thumbs,
                                     icons,
                                     ui,
@@ -2673,6 +2691,12 @@ impl eframe::App for App {
                 if let Some(r) = o.rename {
                     rename_req = Some((i, r));
                 }
+                if o.rename_commit {
+                    rename_commit_req = true;
+                }
+                if o.rename_cancel {
+                    rename_cancel_req = true;
+                }
                 if let Some((idx, p)) = o.ctx {
                     ctx_req = Some((i, idx, p));
                 }
@@ -2740,6 +2764,14 @@ impl eframe::App for App {
         if let Some(p) = open_req {
             self.open_one(p);
         }
+        if rename_cancel_req {
+            self.renaming = None;
+        }
+        if rename_commit_req {
+            if let Some(r) = self.renaming.take() {
+                self.do_rename_commit(r);
+            }
+        }
 
         if let Some((side, idx, _pos)) = ctx_req {
             self.set_active(side);
@@ -2779,7 +2811,6 @@ impl eframe::App for App {
         self.persist_maybe();
 
         self.perm_dialog(ui.ctx());
-        self.rename_dialog(ui.ctx());
         self.shortcuts_dialog(ui.ctx());
         self.elevate_dialog(ui.ctx());
 
@@ -2805,6 +2836,9 @@ struct PaneOut {
     ctx_blank: Option<Pos2>,
     /// 双击要打开的项（目录或文件）。
     open: Option<PathBuf>,
+    /// 就地重命名：回车/失焦确认，Esc 取消。
+    rename_commit: bool,
+    rename_cancel: bool,
 }
 
 /// 某个窗格状态条要显示的东西。
@@ -4058,77 +4092,71 @@ impl App {
     ///
     /// 行内编辑在 egui 里要自己抢焦点、自己处理「点别处算不算取消」，
     /// 一不小心就变成"改了一半没提交"。一个小窗口把这些都交给框架，行为可预期。
-    fn rename_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut r) = self.renaming.take() else { return };
-        let mut open = true;
-        let mut commit = false;
-        // 闭包里不能改 open（与 .open(&mut open) 借用冲突），用独立的取消标志。
-        let mut cancel = false;
-
-        egui::Window::new("重命名")
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                let resp = ui.add_sized(
-                    [320.0, 24.0],
-                    egui::TextEdit::singleline(&mut r.text).font(egui::FontId::proportional(12.5)),
-                );
-                if resp.changed() || !resp.has_focus() {
-                    resp.request_focus();
-                }
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    commit = true;
-                }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("确定").clicked() {
-                        commit = true;
-                    }
-                    if ui.button("取消").clicked() {
-                        cancel = true;
-                    }
-                });
-            });
-
-        if commit {
-            self.do_rename_commit(r);
-        } else if open && !cancel {
-            self.renaming = Some(r);
-        }
-    }
-
     /// 权限对话框：九个 rwx 勾选。系统管理员天天改权限，藏在命令行里不合适。
     fn perm_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut d) = self.perm.take() else { return };
-        let mut open = true;
+        let Some(mut d) = self.perm.take() else {
+            return;
+        };
+        let l = self.lang;
         let mut apply = false;
         let mut cancel = false;
+        let frame = egui::Frame::NONE
+            .fill(theme::CARD)
+            .stroke(egui::Stroke::new(1.0, theme::CARD_BORDER))
+            .inner_margin(egui::Margin::symmetric(20, 18))
+            .corner_radius(egui::CornerRadius::same(6));
 
-        egui::Window::new("权限")
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open)
+        let resp = egui::Modal::new(egui::Id::new("perm_modal"))
+            .frame(frame)
             .show(ctx, |ui| {
+                ui.set_width(460.0);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(l.t("权限", "Permissions"))
+                            .size(15.0)
+                            .strong()
+                            .color(theme::TEXT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(l.t("关闭", "Close")).size(10.5),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                    });
+                });
+                ui.add_space(2.0);
                 ui.label(
                     RichText::new(d.path.to_string_lossy())
-                        .small()
+                        .size(10.5)
                         .monospace()
                         .color(theme::FAINT),
                 );
-                ui.add_space(6.0);
-                egui::Grid::new("permgrid").num_columns(4).spacing([14.0, 6.0]).show(
-                    ui,
-                    |ui| {
+                ui.add_space(10.0);
+                egui::Grid::new("permgrid")
+                    .num_columns(4)
+                    .spacing([18.0, 8.0])
+                    .show(ui, |ui| {
                         ui.label(RichText::new("").small());
-                        ui.label(RichText::new("读").small().color(theme::FAINT));
-                        ui.label(RichText::new("写").small().color(theme::FAINT));
-                        ui.label(RichText::new("执行").small().color(theme::FAINT));
+                        for h in [l.t("读", "Read"), l.t("写", "Write"), l.t("执行", "Execute")] {
+                            ui.label(RichText::new(h).size(10.0).color(theme::FAINT));
+                        }
                         ui.end_row();
 
                         // 0o400/0o200/0o100 依次是 属主/组/其他 的 rwx
-                        for (who, shift) in [("属主", 6u32), ("所属组", 3), ("其他人", 0)] {
-                            ui.label(RichText::new(who).small());
+                        for (who, shift) in [
+                            (l.t("属主", "Owner"), 6u32),
+                            (l.t("所属组", "Group"), 3),
+                            (l.t("其他人", "Others"), 0),
+                        ] {
+                            ui.label(RichText::new(who).size(11.0));
                             for bit in [2u32, 1, 0] {
                                 let flag = d.mode & (bit << shift) != 0;
                                 let mut f = flag;
@@ -4142,24 +4170,57 @@ impl App {
                             }
                             ui.end_row();
                         }
-                    },
-                );
-                ui.add_space(4.0);
+                    });
+                ui.add_space(10.0);
                 ui.label(
                     RichText::new(format!("{} · {} · {:o}", d.owner, d.group, d.mode))
-                        .small()
+                        .size(10.0)
                         .color(theme::FAINT),
                 );
-                ui.add_space(8.0);
+                #[cfg(not(unix))]
+                {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(l.t(
+                            "Windows 使用 ACL；此面板不会修改权限。",
+                            "Windows uses ACL; this panel does not change permissions.",
+                        ))
+                        .size(10.0)
+                        .color(theme::WARN),
+                    );
+                }
+                ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if ui.button("应用").clicked() {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(l.t("应用", "Apply")).size(11.0),
+                            )
+                            .min_size(vec2(76.0, 26.0)),
+                        )
+                        .clicked()
+                    {
                         apply = true;
                     }
-                    if ui.button("取消").clicked() {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(l.t("取消", "Cancel")).size(11.0),
+                            )
+                            .min_size(vec2(76.0, 26.0)),
+                        )
+                        .clicked()
+                    {
                         cancel = true;
                     }
                 });
             });
+
+        if resp.backdrop_response.clicked()
+            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            cancel = true;
+        }
 
         if apply {
             let path = d.path.clone();
@@ -4180,11 +4241,14 @@ impl App {
             #[cfg(not(unix))]
             {
                 let _ = (path, mode);
-                self.note_err("Windows 用 ACL 而不是 rwx，这一项在 Windows 上不生效");
+                self.note_err(l.t(
+                    "Windows 使用 ACL 而不是 rwx，这一项在 Windows 上不生效",
+                    "Windows uses ACL instead of rwx; this option has no effect on Windows.",
+                ));
             }
             return;
         }
-        if open && !cancel {
+        if !cancel {
             self.perm = Some(d);
         }
     }
@@ -5143,13 +5207,54 @@ fn draw_term(t: &mut term::Term, ui: &mut Ui) {
     }
 }
 
+/// 就地重命名：把输入框直接放在文件名位置，和资源管理器一致。
+fn inline_rename(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    side: usize,
+    idx: usize,
+    r: &mut Renaming,
+    out: &mut PaneOut,
+) {
+    let id = ui.make_persistent_id(("inline_rename", side, idx));
+    let resp = ui.put(
+        rect,
+        egui::TextEdit::singleline(&mut r.text)
+            .id(id)
+            .font(egui::FontId::proportional(12.0))
+            .margin(egui::Margin::symmetric(3, 1))
+            .desired_width(rect.width())
+            .frame(
+                egui::Frame::NONE
+                    .fill(theme::FIELD)
+                    .stroke(egui::Stroke::new(1.0, theme::ACCENT))
+                    .corner_radius(egui::CornerRadius::same(2)),
+            ),
+    );
+    if !resp.has_focus() {
+        resp.request_focus();
+    }
+    let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    if esc {
+        out.rename_cancel = true;
+    } else if enter || resp.lost_focus() {
+        out.rename_commit = true;
+    }
+    if out.rename_commit || out.rename_cancel {
+        ui.memory_mut(|m| m.surrender_focus(id));
+    }
+}
+
 /// 画一个窗格。
 fn pane_ui(
+    side: usize,
     pane: &mut Pane,
     vis: &[usize],
     f: Filters,
     active: bool,
     lang: Lang,
+    renaming: &mut Option<Renaming>,
     thumbs: &mut thumbs::Thumbs,
     icons: &mut svg_icons::Icons,
     ui: &mut Ui,
@@ -5164,6 +5269,8 @@ fn pane_ui(
         ctx: None,
         ctx_blank: None,
         open: None,
+        rename_commit: false,
+        rename_cancel: false,
     };
 
     // —— 地址栏：一个「看起来像可以打字的地方」的控件，不是裸输入框 ——
@@ -5522,7 +5629,7 @@ fn pane_ui(
             }
 
             if view == ViewMode::Grid {
-                grid_rows(pane, vis, f, thumbs, icons, &mut out, ui);
+                grid_rows(side, pane, vis, f, renaming, thumbs, icons, &mut out, ui);
             } else {
             // 先把整块内容区一次性占下来，再逐行定位。
             //
@@ -5561,7 +5668,11 @@ fn pane_ui(
                 }
 
                 {
-                    let painter = ui.painter();
+                    let editing = renaming
+                        .as_ref()
+                        .map(|r| r.side == side && r.idx == i)
+                        .unwrap_or(false);
+                    let painter = ui.painter().clone();
                     // 选中就是底色，不另加记号。光标和标记共用同一种「选中」外观——
                     // 用户要判断的只有「这一行是不是我要动的」，两种记号反而要学。
                     if marked || focused {
@@ -5576,13 +5687,23 @@ fn pane_ui(
                     );
                     paint_kind(ui.painter(), ui.ctx(), icon_rect, &e.path, e.is_dir);
                     let name_max = (width - COL_SIZE - COL_TIME - 40.0).max(50.0);
-                    painter.text(
-                        rect.left_center() + vec2(NAME_INDENT, 0.0),
-                        egui::Align2::LEFT_CENTER,
-                        truncate_to_width(&e.name, name_max),
-                        egui::FontId::proportional(12.0),
-                        tint(e, f),
-                    );
+                    if editing {
+                        if let Some(r) = renaming.as_mut() {
+                            let nr = egui::Rect::from_min_size(
+                                rect.left_top() + vec2(NAME_INDENT, (ROW_H - 20.0) * 0.5),
+                                vec2(name_max.max(80.0), 20.0),
+                            );
+                            inline_rename(ui, nr, side, i, r, &mut out);
+                        }
+                    } else {
+                        painter.text(
+                            rect.left_center() + vec2(NAME_INDENT, 0.0),
+                            egui::Align2::LEFT_CENTER,
+                            truncate_to_width(&e.name, name_max),
+                            egui::FontId::proportional(12.0),
+                            tint(e, f),
+                        );
+                    }
                     painter.text(
                         rect.right_center() - vec2(COL_TIME + 8.0, 0.0),
                         egui::Align2::RIGHT_CENTER,
@@ -5652,9 +5773,11 @@ fn pane_ui(
 /// 其余文件画系统 Shell 图标。格子尺寸写死：窗口缩放时只有列数变，格子本身不变——
 /// 跟表格列定宽是同一个道理，不能让内容一动就整片重排。
 fn grid_rows(
+    side: usize,
     pane: &mut Pane,
     vis: &[usize],
     f: Filters,
+    renaming: &mut Option<Renaming>,
     thumbs: &mut thumbs::Thumbs,
     _icons: &mut svg_icons::Icons,
     out: &mut PaneOut,
@@ -5701,7 +5824,11 @@ fn grid_rows(
             ui.id().with(("tile", pane.id, idx)),
             Sense::click_and_drag(),
         );
-        let painter = ui.painter();
+        let editing = renaming
+            .as_ref()
+            .map(|r| r.side == side && r.idx == idx)
+            .unwrap_or(false);
+        let painter = ui.painter().clone();
         if marked || focused {
             painter.rect_filled(tile.shrink(3.0), 4.0, theme::ROW_SEL);
         } else if resp.hovered() {
@@ -5716,7 +5843,7 @@ fn grid_rows(
             // 和列表、工具栏同一套 Lucide。手画的大文件夹是直角方框 + 顶盖，
             // 线条比 Lucide 硬，混在一屏里能看出是两套东西。
             paint_kind(
-                painter,
+                &painter,
                 &ctx,
                 thumb_box.shrink(thumb_box.width() * 0.22),
                 &path,
@@ -5735,13 +5862,13 @@ fn grid_rows(
                 );
             }
             match st {
-                ThumbState::Ready(tex) => draw_thumb(painter, thumb_box, &tex),
+                ThumbState::Ready(tex) => draw_thumb(&painter, thumb_box, &tex),
                 // 还没解出来 / 解不出来，都退回类型图标——
                 // 包括「扩展名说是图片、但内容不是」这种坏文件。
                 // 这里原本用的是通用折角纸，于是 .png 会显示成一张文本样子的纸，
                 // 看着像类型判断坏了。
                 _ => paint_kind(
-                    painter,
+                    &painter,
                     &ctx,
                     thumb_box.shrink(thumb_box.width() * 0.22),
                     &path,
@@ -5751,7 +5878,7 @@ fn grid_rows(
         } else {
             // 不是图片：统一用系统 Shell 图标（更大尺寸）
             paint_kind(
-                painter,
+                &painter,
                 &ctx,
                 thumb_box.shrink(thumb_box.width() * 0.22),
                 &path,
@@ -5759,26 +5886,36 @@ fn grid_rows(
             );
         }
 
-        let col_tint = tint(&pane.entries[idx], f);
-        // 文件名给两行：一行放不下时单行截断会让「Skynet-Club-icons」和
-        // 「Skynet-Club-logo」都变成「Skynet-Club-ico…」，等于没写名字。
-        let (l1, l2) = wrap_two(&name, TW - 12.0);
-        let font = egui::FontId::proportional(11.5);
-        painter.text(
-            pos2(tile.center().x, thumb_box.bottom() + 6.0),
-            egui::Align2::CENTER_TOP,
-            l1,
-            font.clone(),
-            col_tint,
-        );
-        if !l2.is_empty() {
+        if editing {
+            if let Some(r) = renaming.as_mut() {
+                let nr = egui::Rect::from_min_size(
+                    pos2(tile.left() + 6.0, thumb_box.bottom() + 4.0),
+                    vec2(TW - 12.0, 20.0),
+                );
+                inline_rename(ui, nr, side, idx, r, out);
+            }
+        } else {
+            let col_tint = tint(&pane.entries[idx], f);
+            // 文件名给两行：一行放不下时单行截断会让「Skynet-Club-icons」和
+            // 「Skynet-Club-logo」都变成「Skynet-Club-ico…」，等于没写名字。
+            let (l1, l2) = wrap_two(&name, TW - 12.0);
+            let font = egui::FontId::proportional(11.5);
             painter.text(
-                pos2(tile.center().x, thumb_box.bottom() + 6.0 + 14.0),
+                pos2(tile.center().x, thumb_box.bottom() + 6.0),
                 egui::Align2::CENTER_TOP,
-                l2,
-                font,
+                l1,
+                font.clone(),
                 col_tint,
             );
+            if !l2.is_empty() {
+                painter.text(
+                    pos2(tile.center().x, thumb_box.bottom() + 6.0 + 14.0),
+                    egui::Align2::CENTER_TOP,
+                    l2,
+                    font,
+                    col_tint,
+                );
+            }
         }
 
         if resp.clicked() {

@@ -353,11 +353,30 @@ fn copy_one(
 }
 /// 统计一个文件或整棵目录的字节数（不计符号链接）。
 /// 进度条需要分母；文件夹不给分母就只能一直 0%。
+#[cfg(windows)]
+fn is_reparse_point(md: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_md: &std::fs::Metadata) -> bool {
+    false
+}
+
 fn path_bytes(p: &Path) -> u64 {
+    path_bytes_at(p, 0)
+}
+
+fn path_bytes_at(p: &Path, depth: u32) -> u64 {
+    if depth > 64 {
+        return 0;
+    }
     let Ok(md) = std::fs::symlink_metadata(p) else {
         return 0;
     };
-    if md.file_type().is_symlink() {
+    if md.file_type().is_symlink() || is_reparse_point(&md) {
         return 0;
     }
     if md.is_file() {
@@ -367,7 +386,7 @@ fn path_bytes(p: &Path) -> u64 {
         let mut total = 0u64;
         if let Ok(rd) = std::fs::read_dir(p) {
             for e in rd.flatten() {
-                total = total.saturating_add(path_bytes(&e.path()));
+                total = total.saturating_add(path_bytes_at(&e.path(), depth + 1));
             }
         }
         return total;
