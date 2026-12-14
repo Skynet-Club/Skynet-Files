@@ -57,7 +57,11 @@ pub fn install_panic_hook() {
             .location()
             .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
             .unwrap_or_else(|| "?".into());
-        log(&format!("PANIC {msg} @ {loc}"));
+        let bt = std::backtrace::Backtrace::force_capture();
+        log(&format!(
+            "PANIC {msg} @ {loc}\nrenderer={:?}\n{bt}",
+            std::env::var("SKYNET_RENDERER")
+        ));
     }));
 }
 /// 数据目录，和 main.rs 的 data_dir() 同一个语义。

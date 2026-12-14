@@ -39,7 +39,7 @@
 - **双击 / 回车打开**：文件和目录都走系统默认动作；没有关联时直接弹「打开方式」。
 - **内嵌终端**：`Ctrl + 反引号` 打开，跟随当前窗格目录。
 - **进度与速度**：大文件或文件夹搬运时显示百分比、速度、剩余大小、ETA 和取消。
-- **低内存占用**：OpenGL（glow）渲染后端；简单目录下专用工作集约 **56 MB**。系统图标与缩略图都有 LRU 上限。
+- **双渲染后端**：默认 wgpu / DX12（Windows 11 兼容性优先）；设置 `SKYNET_RENDERER=glow` 或使用低内存启动器可切到 OpenGL，简单目录下专用工作集约 **56 MB**。系统图标与缩略图都有 LRU 上限。
 
 ### 截图
 
@@ -110,7 +110,7 @@ cargo build --release -p skynet-files
 - **Double-click / Enter**: opens files and enters folders via the system default action; no association opens the “Open with” dialog.
 - **Embedded terminal**: `Ctrl + backtick`; follows the active pane.
 - **Progress and speed**: percentage, throughput, remaining size, ETA and cancel for large transfers.
-- **Low memory**: OpenGL (glow) backend; about **56 MB** private working set on a simple directory. Shell icons and thumbnails use bounded LRU caches.
+- **Two renderer backends**: wgpu / DX12 by default (prioritizing Windows 11 compatibility); set `SKYNET_RENDERER=glow` or use the low-memory launcher for OpenGL, about **56 MB** private working set on a simple directory. Shell icons and thumbnails use bounded LRU caches.
 
 ### Screenshots
 

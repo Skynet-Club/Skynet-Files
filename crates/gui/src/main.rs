@@ -6159,6 +6159,13 @@ fn app_icon_data() -> egui::IconData {
     }
 }
 
+fn selected_renderer() -> eframe::Renderer {
+    match std::env::var("SKYNET_RENDERER") {
+        Ok(v) if v.eq_ignore_ascii_case("glow") => eframe::Renderer::Glow,
+        _ => eframe::Renderer::Wgpu,
+    }
+}
+
 fn main() -> eframe::Result<()> {
     term::install_panic_hook();
     // 接着上次的窗口大小开。第一次启动才用默认的最小尺寸——
@@ -6174,7 +6181,14 @@ fn main() -> eframe::Result<()> {
         .filter(|s| s.x >= 980.0 && s.y >= 600.0)
         .unwrap_or(egui::vec2(980.0, 600.0));
 
+    let renderer = selected_renderer();
+    term::log(&format!(
+        "启动：renderer={renderer} os={} arch={}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ));
     let opts = eframe::NativeOptions {
+        renderer,
         viewport: egui::ViewportBuilder::default()
             // 启动就是最小尺寸：先给一个够用但不占地方的小窗，
             // 需要更大自己拉——不要一上来就铺满别人的桌面。
@@ -6191,11 +6205,15 @@ fn main() -> eframe::Result<()> {
             .with_icon(app_icon_data()),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "天网·文件管理器 · Skynet.Club",
         opts,
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
-    )
+    );
+    if let Err(e) = &result {
+        term::log(&format!("run_native 失败：{e}"));
+    }
+    result
 }
 
 
