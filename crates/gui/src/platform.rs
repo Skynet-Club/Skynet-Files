@@ -529,6 +529,52 @@ pub fn show_properties(_p: &Path) -> Result<(), String> {
     Err("当前平台不支持属性面板".into())
 }
 
+#[cfg(windows)]
+pub fn is_elevated() -> bool {
+    unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
+}
+
+#[cfg(not(windows))]
+pub fn is_elevated() -> bool {
+    true
+}
+
+/// 以管理员身份重新启动当前 exe。
+#[cfg(windows)]
+pub fn relaunch_elevated() -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let exe = std::env::current_exe().map_err(|e| format!("取不到当前 exe：{e}"))?;
+    let op: Vec<u16> = "runas\0".encode_utf16().collect();
+    let file: Vec<u16> = exe
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let h = (unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            op.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    }) as isize;
+    if h > 32 {
+        Ok(())
+    } else {
+        Err(format!("无法以管理员身份启动（ShellExecute {h}）"))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn relaunch_elevated() -> Result<(), String> {
+    Err("仅 Windows 支持管理员重启".into())
+}
+
 /// 用系统默认程序打开一个文件。/// 用系统默认程序打开一个文件。
 ///
 /// Windows 上直接走 `ShellExecuteW("open")`，和 Explorer 双击同一条路。

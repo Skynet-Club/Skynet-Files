@@ -657,6 +657,8 @@ struct App {
     lang: Lang,
     /// 快捷键帮助弹窗。
     shortcuts_open: bool,
+    /// 搬运遇到权限拒绝时，提醒是否以管理员身份重启。
+    elevate_prompt: bool,
     /// 内嵌终端。None = 从没开过；Some 但 open=false = 收起来了，pty 还活着。
     term: Option<term::Term>,
     /// 第二个终端（2 窗模式）。None = 单窗。
@@ -912,6 +914,7 @@ impl App {
             type_ahead_at: std::time::Instant::now(),
             lang: Lang::Zh,
             shortcuts_open: false,
+            elevate_prompt: false,
             term: None,
             term2: None,
             confirm_close: false,
@@ -1032,6 +1035,9 @@ impl App {
         }
         if std::env::var("SKYARC_SHORTCUTS").is_ok() {
             app.shortcuts_open = true;
+        }
+        if std::env::var("SKYARC_ELEVATE").is_ok() {
+            app.elevate_prompt = true;
         }
         // QA 旋钮：SKYARC_TERM=1 启动就开内嵌终端；SKYARC_TERM_CMD="ls" 再敲一条命令。
         // QA 旋钮：SKYARC_CONFIRM_CLOSE=1 直接把「有活干时关窗」那个框摆出来。
@@ -1565,6 +1571,9 @@ impl App {
             return;
         }
         if let Some(first) = out.problems.first() {
+            if out.permission_denied && !platform::is_elevated() {
+                self.elevate_prompt = true;
+            }
             self.note_err(format!("{verb}失败：{first}"));
         }
     }
@@ -2769,6 +2778,7 @@ impl eframe::App for App {
         self.perm_dialog(ui.ctx());
         self.rename_dialog(ui.ctx());
         self.shortcuts_dialog(ui.ctx());
+        self.elevate_dialog(ui.ctx());
 
         self.handle_drag(ui.ctx());
 
@@ -4294,6 +4304,84 @@ impl App {
             open = false;
         }
         self.shortcuts_open = open;
+    }
+
+    /// 权限拒绝时提醒：是否以管理员身份重启。
+    /// 选“否”不改变任何状态，下次拖动失败会再次提醒。
+    fn elevate_dialog(&mut self, ctx: &egui::Context) {
+        if !self.elevate_prompt {
+            return;
+        }
+        let l = self.lang;
+        let mut choice = 0u8; // 0 none, 1 yes, 2 no
+        let frame = egui::Frame::NONE
+            .fill(theme::CARD)
+            .stroke(egui::Stroke::new(1.0, theme::CARD_BORDER))
+            .inner_margin(egui::Margin::symmetric(20, 18))
+            .corner_radius(egui::CornerRadius::same(6));
+
+        let resp = egui::Modal::new(egui::Id::new("elevate_modal"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(500.0);
+                ui.heading(l.t(
+                    "需要管理员权限",
+                    "Administrator permission required",
+                ));
+                ui.add_space(8.0);
+                ui.label(l.t(
+                    "当前操作被系统拒绝访问。
+是否以管理员身份重新启动 Skynet · Files？
+重启后请再执行一次拖拽。",
+                    "Access was denied.
+Restart Skynet · Files as administrator?
+You will need to repeat the drag after restart.",
+                ));
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(l.t(
+                                "是，以管理员身份重启",
+                                "Yes, restart as administrator",
+                            ))
+                            .min_size(vec2(190.0, 26.0)),
+                        )
+                        .clicked()
+                    {
+                        choice = 1;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(l.t(
+                                "否，保持当前状态",
+                                "No, keep current state",
+                            ))
+                            .min_size(vec2(160.0, 26.0)),
+                        )
+                        .clicked()
+                    {
+                        choice = 2;
+                    }
+                });
+            });
+
+        if resp.backdrop_response.clicked() {
+            choice = 2;
+        }
+        if choice == 1 {
+            match platform::relaunch_elevated() {
+                Ok(()) => {
+                    let state = self.state_json();
+                    self.write_state(&state);
+                    std::process::exit(0);
+                }
+                Err(e) => self.note_err(e),
+            }
+        }
+        if choice != 0 {
+            self.elevate_prompt = false;
+        }
     }
 
     /// 键盘：作用于激活窗格。

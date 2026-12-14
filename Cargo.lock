@@ -3558,7 +3558,7 @@ dependencies = [
 
 [[package]]
 name = "skyarchive"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "libc",
  "serde",
@@ -3567,7 +3567,7 @@ dependencies = [
 
 [[package]]
 name = "skyarchive-transfer"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -3575,7 +3575,7 @@ dependencies = [
 
 [[package]]
 name = "skynet-files"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "eframe",
  "egui",

@@ -85,6 +85,15 @@ pub struct Outcome {
     pub moved: Vec<(PathBuf, PathBuf)>,
     pub problems: Vec<String>,
     pub cancelled: bool,
+    /// 至少有一个问题是权限拒绝。用来决定要不要提醒“以管理员身份重启”。
+    pub permission_denied: bool,
+}
+
+fn is_permission_problem(msg: &str) -> bool {
+    msg.contains("拒绝访问")
+        || msg.contains("os error 5")
+        || msg.contains("Access is denied")
+        || msg.contains("Permission denied")
 }
 
 struct Shared {
@@ -468,11 +477,13 @@ fn worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>) {
             g.snap.items_done = if cancelled { g.snap.items_done } else { job.paths.len() };
             g.snap.active = false;
             g.snap.cur_name.clear();
+            let permission_denied = problems.iter().any(|p| is_permission_problem(p));
             g.outcome = Some(Outcome {
                 kind,
                 moved,
                 problems,
                 cancelled,
+                permission_denied,
             });
         }
     }
