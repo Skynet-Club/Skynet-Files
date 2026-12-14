@@ -1572,9 +1572,12 @@ impl App {
         }
         if let Some(first) = out.problems.first() {
             if out.permission_denied && !platform::is_elevated() {
+                // 权限拒绝时不再在底栏刷一条红字：
+                // 只弹窗问是否以管理员身份重启，避免“报错 + 弹窗”双重打扰。
                 self.elevate_prompt = true;
+            } else {
+                self.note_err(format!("{verb}失败：{first}"));
             }
-            self.note_err(format!("{verb}失败：{first}"));
         }
     }
 

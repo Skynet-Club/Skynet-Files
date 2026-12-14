@@ -548,6 +548,14 @@ mod tests {
     }
 
     #[test]
+    fn permission_problem_matches_common_messages() {
+        assert!(is_permission_problem("E:\\a → D:\\a：拒绝访问 (os error 5)"));
+        assert!(is_permission_problem("Access is denied. (os error 5)"));
+        assert!(is_permission_problem("Permission denied (os error 13)"));
+        assert!(!is_permission_problem("file not found"));
+    }
+
+    #[test]
     fn directory_total_bytes_counts_nested_files() {
         let d = tmpdir("path-bytes");
         let sub = d.join("sub");
