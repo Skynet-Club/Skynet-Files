@@ -566,6 +566,28 @@ mod tests {
         p
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn path_bytes_skips_junctions() {
+        let d = tmpdir("junction-bytes");
+        let target = d.join("target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("a.bin"), vec![0u8; 100]).unwrap();
+        let link = d.join("loop");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status();
+        if !status.map(|s| s.success()).unwrap_or(false) {
+            // 没权限建 junction 就跳过这条环境相关用例。
+            let _ = std::fs::remove_dir_all(&d);
+            return;
+        }
+        assert_eq!(path_bytes(&d), 100, "junction must be skipped, target counted once");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn permission_problem_matches_common_messages() {
         assert!(is_permission_problem("E:\\a → D:\\a：拒绝访问 (os error 5)"));
