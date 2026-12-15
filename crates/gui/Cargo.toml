@@ -1,7 +1,7 @@
 [package]
 name = "skynet-files"
 description = "Skynet · Files"
-repository = "https://github.com/Skynet-Club/skynet-files"
+repository = "https://github.com/Skynet-Club/Skynet-Files"
 readme = "../../README.md"
 version.workspace = true
 edition.workspace = true

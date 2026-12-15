@@ -69,7 +69,7 @@ cargo build --release -p skynet-files
 
 发布包与更新：
 
-- https://github.com/Skynet-Club/skynet-files/releases
+- https://github.com/Skynet-Club/Skynet-Files/releases
 
 ### 快捷键
 
@@ -138,7 +138,7 @@ cargo build --release -p skynet-files
 
 Releases:
 
-- https://github.com/Skynet-Club/skynet-files/releases
+- https://github.com/Skynet-Club/Skynet-Files/releases
 
 ### Keyboard shortcuts
 
