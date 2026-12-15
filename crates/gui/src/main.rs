@@ -1737,6 +1737,20 @@ impl App {
         }
     }
 
+    /// 右键「新建」成功后：同步刷新这一栏，选中新条目并直接进入内联改名
+    /// —— 资源管理器新建完就是这个手感。
+    fn after_new_item(&mut self, side: usize, name: String) {
+        self.load_pane_sync(side);
+        let pane = self.pane(side);
+        if let Some(idx) = pane.entries.iter().position(|e| e.name == name) {
+            pane.cursor = Some(idx);
+            let text = pane.entries[idx].name.clone();
+            self.renaming = Some(Renaming { side, idx, text });
+        }
+        let msg = self.lang.t("已新建", "Created").to_string();
+        self.note_ok(msg);
+    }
+
     fn do_rename_commit(&mut self, r: Renaming) {
         let path = {
             let pane = self.pane_ref(r.side);
@@ -2803,7 +2817,8 @@ impl eframe::App for App {
                 }
             };
             let can_paste = !self.clip.paths.is_empty() || platform::clipboard_has_files();
-            match shell_menu::show(&paths, background, can_paste) {
+            let en = matches!(self.lang, Lang::En);
+            match shell_menu::show(&paths, background, can_paste, en) {
                 Ok(shell_menu::MenuAction::Paste) => self.do_paste(),
                 Ok(shell_menu::MenuAction::Open) => {
                     if let Some(p) = paths.first() {
@@ -2811,6 +2826,7 @@ impl eframe::App for App {
                     }
                 }
                 Ok(shell_menu::MenuAction::Shell) => self.load_all(),
+                Ok(shell_menu::MenuAction::Created(name)) => self.after_new_item(side, name),
                 Ok(shell_menu::MenuAction::None) => {}
                 Err(e) => self.note_err(e),
             }
@@ -5032,13 +5048,113 @@ fn explorer_crumb_bar(
     (hit, edit)
 }
 /// 下拉菜单里的一行位置：系统图标 + 资源管理器风格文字。
+/// 下拉菜单里的一行位置：系统图标 + 资源管理器风格文字。
+///
+/// 下拉列表里不挂悬停提示——资源管理器这里也没有 Tips，路径已经在地址栏上了。
 fn menu_location_row(
     ui: &mut Ui,
     _icons: &mut svg_icons::Icons,
     path: &Path,
     current: bool,
+    indent: f32,
 ) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(
+            rect.shrink2(vec2(2.0, 1.0)),
+            egui::CornerRadius::same(3),
+            theme::HOVER,
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let icon_rect = egui::Rect::from_center_size(
+        pos2(rect.left() + 16.0 + indent, rect.center().y),
+        vec2(16.0, 16.0),
+    );
+    let _ = shell_icons::paint(ui.painter(), ui.ctx(), path, true, icon_rect);
+    let label = shell_icons::display_name(path)
+        .unwrap_or_else(|| path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()));
+    ui.painter().text(
+        pos2(rect.left() + 32.0 + indent, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(12.0),
+        if current { theme::TEXT } else { theme::DIM },
+    );
+    resp.clicked()
+}
+
+/// 地址栏下拉里的一行导航位置。
+struct NavEntry {
+    /// 点下去实际跳到哪个目录。
+    path: PathBuf,
+    /// 系统图标：主文件夹/图库这类虚拟位置走 Shell 命名空间路径取图标，
+    /// 普通文件夹直接用真实路径取。
+    shell_icon: Option<&'static str>,
+    label: String,
+    /// 虚拟位置不参与「当前目录」高亮：在「图片」里不该把「图库」也点亮。
+    is_virtual: bool,
+}
+
+/// 和 Windows 11 资源管理器导航窗格同序：
+/// 主文件夹、图库、视频、图片、文档、下载、音乐、桌面、<用户>。
+fn nav_entries(lang: Lang) -> Vec<NavEntry> {
+    const HOME: &str = "shell:::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}";
+    const GALLERY: &str = "shell:::{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}";
+    const F_VIDEOS: u128 = 0x18989b1d_99b5_455b_841c_ab7c74e4ddfc;
+    const F_PICTURES: u128 = 0x33e28130_4e1e_4676_835a_98395c3bc3bb;
+    const F_DOCUMENTS: u128 = 0xfdd39ad0_238f_46af_adb4_6c85480369c7;
+    const F_DOWNLOADS: u128 = 0x374de290_123f_4565_9164_39c4925e467b;
+    const F_MUSIC: u128 = 0x4bd8d571_6d19_48d3_be97_422220080e43;
+    const F_DESKTOP: u128 = 0xb4bfcc3a_db2c_424c_b029_7fe99a87c641;
+
+    // 用户在资源管理器里就是 %USERPROFILE% 这个目录，名字取目录名。
+    let profile = home();
+    let mut out = Vec::new();
+    if shell_icons::shell_path_ok(HOME) {
+        out.push(NavEntry {
+            path: profile.clone(),
+            shell_icon: Some(HOME),
+            label: lang.t("主文件夹", "Home").to_string(),
+            is_virtual: true,
+        });
+    }
+    let pictures = platform::known_folder(F_PICTURES).filter(|p| p.is_dir());
+    if let Some(pics) = &pictures {
+        if shell_icons::shell_path_ok(GALLERY) {
+            out.push(NavEntry {
+                path: pics.clone(),
+                shell_icon: Some(GALLERY),
+                label: lang.t("图库", "Gallery").to_string(),
+                is_virtual: true,
+            });
+        }
+    }
+    let quick: [(u128, &str, &str); 6] = [
+        (F_VIDEOS, "视频", "Videos"),
+        (F_PICTURES, "图片", "Pictures"),
+        (F_DOCUMENTS, "文档", "Documents"),
+        (F_DOWNLOADS, "下载", "Downloads"),
+        (F_MUSIC, "音乐", "Music"),
+        (F_DESKTOP, "桌面", "Desktop"),
+    ];
+    for (id, zh, en) in quick {
+        if let Some(p) = platform::known_folder(id).filter(|p| p.is_dir()) {
+            let label = shell_icons::display_name(&p).unwrap_or_else(|| lang.t(zh, en).to_string());
+            out.push(NavEntry { path: p, shell_icon: None, label, is_virtual: false });
+        }
+    }
+    if profile.is_dir() {
+        let label =
+            shell_icons::display_name(&profile).unwrap_or_else(|| lang.t("用户", "User").to_string());
+        out.push(NavEntry { path: profile, shell_icon: None, label, is_virtual: false });
+    }
+    out
+}
+
+/// 导航行：图标可以是 Shell 命名空间图标（主文件夹/图库），也可以是目录图标。
+fn menu_nav_row(ui: &mut Ui, entry: &NavEntry, current: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(
             rect.shrink2(vec2(2.0, 1.0)),
@@ -5051,19 +5167,60 @@ fn menu_location_row(
         pos2(rect.left() + 16.0, rect.center().y),
         vec2(16.0, 16.0),
     );
-    let _ = shell_icons::paint(ui.painter(), ui.ctx(), path, true, icon_rect);
-    let label = shell_icons::display_name(path)
-        .unwrap_or_else(|| path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()));
+    let ok = entry
+        .shell_icon
+        .map(|sp| shell_icons::paint_shell(ui.painter(), ui.ctx(), sp, icon_rect))
+        .unwrap_or(false);
+    if !ok {
+        let _ = shell_icons::paint(ui.painter(), ui.ctx(), &entry.path, true, icon_rect);
+    }
     ui.painter().text(
         pos2(rect.left() + 32.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        label,
+        &entry.label,
         egui::FontId::proportional(12.0),
         if current { theme::TEXT } else { theme::DIM },
     );
-    resp.on_hover_text(path.display().to_string()).clicked()
+    resp.clicked()
 }
-/// 画终端内容并处理键盘。
+
+/// 「此电脑」一行：带展开箭头，点一下展开/收起下面的盘符。
+fn menu_this_pc_row(ui: &mut Ui, lang: Lang, open: bool) -> bool {
+    const PC_ICON: &str = "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(
+            rect.shrink2(vec2(2.0, 1.0)),
+            egui::CornerRadius::same(3),
+            theme::HOVER,
+        );
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let chev = egui::Rect::from_center_size(
+        pos2(rect.left() + 5.0, rect.center().y),
+        vec2(10.0, 10.0),
+    );
+    ui.painter().text(
+        chev.center(),
+        egui::Align2::CENTER_CENTER,
+        if open { "▾" } else { "▸" },
+        egui::FontId::proportional(10.0),
+        theme::FAINT,
+    );
+    let icon_rect = egui::Rect::from_center_size(
+        pos2(rect.left() + 18.0, rect.center().y),
+        vec2(16.0, 16.0),
+    );
+    let _ = shell_icons::paint_shell(ui.painter(), ui.ctx(), PC_ICON, icon_rect);
+    ui.painter().text(
+        pos2(rect.left() + 34.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        lang.t("此电脑", "This PC"),
+        egui::FontId::proportional(12.0),
+        theme::DIM,
+    );
+    resp.clicked()
+}
 ///
 /// 先把屏幕快照成若干行再绘制：`screen()` 借的是 parser，
 /// 而后面发键盘输入要 `&mut Term`，两者不能同时持有。
@@ -5461,40 +5618,25 @@ fn pane_ui(
                 egui::ScrollArea::vertical()
                     .max_height(420.0)
                     .show(ui, |ui| {
-                        // 资源管理器地址栏下拉首先给「最近使用」。
-                        let mut seen = std::collections::HashSet::new();
-                        let recents: Vec<PathBuf> = pane
-                            .history
-                            .iter()
-                            .rev()
-                            .cloned()
-                            .filter(|p| seen.insert(p.clone()))
-                            .collect();
-                        if !recents.is_empty() {
-                            ui.label(
-                                RichText::new(lang.t("最近使用", "Recent"))
-                                    .size(10.0)
-                                    .color(theme::FAINT),
-                            );
-                            for p in recents.into_iter().take(12) {
-                                if menu_location_row(ui, icons, &p, p == pane.cwd) {
-                                    picked = Some(p);
-                                }
+                        // 和资源管理器导航窗格同一份目录树：主文件夹、图库、
+                        // 视频、图片、文档、下载、音乐、桌面、<用户>、此电脑。
+                        for e in nav_entries(lang) {
+                            let current = !e.is_virtual && e.path == pane.cwd;
+                            if menu_nav_row(ui, &e, current) {
+                                picked = Some(e.path.clone());
                             }
                         }
-
-                        let ds = drives();
-                        if !ds.is_empty() {
-                            if !seen.is_empty() {
-                                ui.separator();
-                            }
-                            ui.label(
-                                RichText::new(lang.t("此电脑", "This PC"))
-                                    .size(10.0)
-                                    .color(theme::FAINT),
-                            );
-                            for d in ds {
-                                if menu_location_row(ui, icons, &d, pane.cwd.starts_with(&d)) {
+                        let pc_id = ui.make_persistent_id("addr_drop_pc_open");
+                        let mut pc_open = ui
+                            .memory(|m| m.data.get_temp::<bool>(pc_id))
+                            .unwrap_or(true);
+                        if menu_this_pc_row(ui, lang, pc_open) {
+                            pc_open = !pc_open;
+                            ui.memory_mut(|m| m.data.insert_temp(pc_id, pc_open));
+                        }
+                        if pc_open {
+                            for d in drives() {
+                                if menu_location_row(ui, icons, &d, pane.cwd.starts_with(&d), 16.0) {
                                     picked = Some(d);
                                 }
                             }

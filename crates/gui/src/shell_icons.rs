@@ -86,17 +86,18 @@ pub fn paint(
     false
 }
 
+/// 图标纹理缓存：文件/目录的系统图标和 Shell 命名空间位置的图标共用一份。
 #[cfg(windows)]
-fn texture(
+fn cached_texture(
     ctx: &egui::Context,
-    path: &Path,
-    is_dir: bool,
+    key: String,
     px: u32,
+    load: impl FnOnce() -> Option<egui::ColorImage>,
 ) -> Option<egui::TextureHandle> {
     use std::cell::RefCell;
     use std::collections::{HashMap, VecDeque};
 
-    type Key = (String, bool, u32);
+    type Key = (String, u32);
     const CACHE_MAX: usize = 384;
 
     struct IconCache {
@@ -133,6 +134,26 @@ fn texture(
         });
     }
 
+    if let Some(tex) = CACHE.with(|c| c.borrow_mut().get(&(key.clone(), px))) {
+        return Some(tex);
+    }
+    let img = load()?;
+    let tex = ctx.load_texture(
+        format!("shell/{key}/{px}"),
+        img,
+        egui::TextureOptions::LINEAR,
+    );
+    CACHE.with(|c| c.borrow_mut().insert((key, px), tex.clone()));
+    Some(tex)
+}
+
+#[cfg(windows)]
+fn texture(
+    ctx: &egui::Context,
+    path: &Path,
+    is_dir: bool,
+    px: u32,
+) -> Option<egui::TextureHandle> {
     // 普通文件按扩展名共享图标；只有 .exe / .lnk 这类
     // 每个文件自带图标的类型才按完整路径缓存。
     // 目录按路径（可能有自定义图标），并用 LRU 限制总量。
@@ -152,45 +173,149 @@ fn texture(
             format!("ext:{ext}")
         }
     };
-
-    if let Some(tex) = CACHE.with(|c| c.borrow_mut().get(&(key.clone(), is_dir, px))) {
-        return Some(tex);
-    }
-
-    let img = load_image(path, is_dir, px)?;
-    let tex = ctx.load_texture(
-        format!("shell/{key}/{px}"),
-        img,
-        egui::TextureOptions::LINEAR,
-    );
-    CACHE.with(|c| c.borrow_mut().insert((key, is_dir, px), tex.clone()));
-    Some(tex)
+    cached_texture(ctx, key, px, || load_image(path, is_dir, px))
 }
 
+/// 用 Shell 命名空间路径（`shell:::{GUID}`）画系统图标。
+/// 主文件夹、图库、此电脑这类没有文件系统路径的位置，也要用系统给的图标。
+#[cfg(windows)]
+pub fn paint_shell(
+    painter: &egui::Painter,
+    ctx: &egui::Context,
+    shell_path: &str,
+    rect: egui::Rect,
+) -> bool {
+    let ppp = ctx.pixels_per_point();
+    let px = (rect.width().min(rect.height()) * ppp).round().clamp(16.0, 128.0) as u32;
+    let Some(tex) = cached_texture(
+        ctx,
+        format!("shell:{}", shell_path.to_lowercase()),
+        px,
+        || {
+            let index = shell_icon_index(shell_path)?;
+            let hicon = list_icon(index, px);
+            if hicon.is_null() {
+                return None;
+            }
+            icon_to_image(hicon, px)
+        },
+    ) else {
+        return false;
+    };
+    painter.image(
+        tex.id(),
+        rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        egui::Color32::WHITE,
+    );
+    true
+}
+
+#[cfg(not(windows))]
+pub fn paint_shell(
+    _painter: &egui::Painter,
+    _ctx: &egui::Context,
+    _shell_path: &str,
+    _rect: egui::Rect,
+) -> bool {
+    false
+}
+
+/// 这个 Shell 命名空间位置在当前系统上存在吗？
+/// Win10 没有「主文件夹」「图库」，解析不出 PIDL，这里就返回 false。
+pub fn shell_path_ok(shell_path: &str) -> bool {
+    #[cfg(windows)]
+    {
+        shell_icon_index(shell_path).is_some()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = shell_path;
+        false
+    }
+}
+/// 系统 image list 里取图标，按目标尺寸选最接近的一档（和资源管理器一样）。
+#[cfg(windows)]
+fn list_icon(index: i32, px: u32) -> windows_sys::Win32::UI::WindowsAndMessaging::HICON {
+    use std::ffi::c_void;
+    use windows_sys::Win32::UI::Controls::{ImageList_GetIcon, ILD_TRANSPARENT};
+    use windows_sys::Win32::UI::Shell::{
+        SHGetImageList, SHIL_EXTRALARGE, SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL,
+    };
+    const IID_IIMAGELIST: windows_sys::core::GUID =
+        windows_sys::core::GUID::from_u128(0x46eb5926_582e_4017_9fdf_e8998daa0950);
+    let shil = if px <= 20 {
+        SHIL_SMALL
+    } else if px <= 40 {
+        SHIL_LARGE
+    } else if px <= 64 {
+        SHIL_EXTRALARGE
+    } else {
+        SHIL_JUMBO
+    };
+    let mut himl: *mut c_void = std::ptr::null_mut();
+    let hr = unsafe { SHGetImageList(shil as i32, &IID_IIMAGELIST, &mut himl) };
+    if hr < 0 || himl.is_null() {
+        return std::ptr::null_mut();
+    }
+    unsafe { ImageList_GetIcon(himl as isize, index, ILD_TRANSPARENT) }
+}
+
+/// 把 `shell:::{GUID}` 这种命名空间路径解析成 PIDL，再取它的系统图标索引。
+#[cfg(windows)]
+fn shell_icon_index(shell_path: &str) -> Option<i32> {
+    use std::mem::{size_of, zeroed};
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows_sys::Win32::UI::Shell::{
+        SHGetFileInfoW, SHParseDisplayName, SHFILEINFOW, SHGFI_PIDL, SHGFI_SYSICONINDEX,
+    };
+    let w: Vec<u16> = shell_path.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+    let hr = unsafe {
+        SHParseDisplayName(
+            w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut pidl,
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    if hr < 0 || pidl.is_null() {
+        return None;
+    }
+    let mut info: SHFILEINFOW = unsafe { zeroed() };
+    let got = unsafe {
+        SHGetFileInfoW(
+            pidl as *const u16,
+            0,
+            &mut info,
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_PIDL | SHGFI_SYSICONINDEX,
+        )
+    };
+    unsafe { CoTaskMemFree(pidl as *const std::ffi::c_void) };
+    if got != 0 {
+        Some(info.iIcon)
+    } else {
+        None
+    }
+}
 #[cfg(windows)]
 fn load_image(path: &Path, is_dir: bool, px: u32) -> Option<egui::ColorImage> {
-    use std::ffi::c_void;
     use std::mem::{size_of, zeroed};
     use std::os::windows::ffi::OsStrExt;
     use std::sync::Once;
 
-
-    use windows_sys::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
-        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
-    };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
     };
     use windows_sys::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-    use windows_sys::Win32::UI::Controls::{ImageList_GetIcon, ILD_TRANSPARENT};
     use windows_sys::Win32::UI::Shell::{
-        SHGetFileInfoW, SHGetImageList, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON,
-        SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHIL_EXTRALARGE, SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL,
+        SHGetFileInfoW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON,
+        SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES,
     };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DestroyIcon, DrawIconEx, DI_NORMAL, HICON,
-    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::HICON;
 
     static COM: Once = Once::new();
     COM.call_once(|| unsafe {
@@ -248,26 +373,6 @@ fn load_image(path: &Path, is_dir: bool, px: u32) -> Option<egui::ColorImage> {
         }
     }
 
-    /// 从系统 image list 取图标，按目标尺寸选最接近的一档（和 Explorer 一样）。
-    fn list_icon(index: i32, px: u32) -> HICON {
-        const IID_IIMAGELIST: windows_sys::core::GUID =
-            windows_sys::core::GUID::from_u128(0x46eb5926_582e_4017_9fdf_e8998daa0950);
-        let shil = if px <= 20 {
-            SHIL_SMALL
-        } else if px <= 40 {
-            SHIL_LARGE
-        } else if px <= 64 {
-            SHIL_EXTRALARGE
-        } else {
-            SHIL_JUMBO
-        };
-        let mut himl: *mut c_void = std::ptr::null_mut();
-        let hr = unsafe { SHGetImageList(shil as i32, &IID_IIMAGELIST, &mut himl) };
-        if hr < 0 || himl.is_null() {
-            return std::ptr::null_mut();
-        }
-        unsafe { ImageList_GetIcon(himl as isize, index, ILD_TRANSPARENT) }
-    }
 
     /// 旧的 32×32 路径，JUMBO 不可用时的后备。仍然是系统图标。
     fn small_icon(path: &Path, is_dir: bool, px: u32) -> HICON {
@@ -325,6 +430,22 @@ fn load_image(path: &Path, is_dir: bool, px: u32) -> Option<egui::ColorImage> {
     if hicon.is_null() {
         return None;
     }
+    icon_to_image(hicon, px)
+}
+
+/// HICON -> egui 图像。调用后 hicon 会被销毁。
+#[cfg(windows)]
+fn icon_to_image(
+    hicon: windows_sys::Win32::UI::WindowsAndMessaging::HICON,
+    px: u32,
+) -> Option<egui::ColorImage> {
+    use std::ffi::c_void;
+    use std::mem::{size_of, zeroed};
+    use windows_sys::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, SelectObject, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, DrawIconEx, DI_NORMAL};
 
     let mut bmi: BITMAPINFO = unsafe { zeroed() };
     bmi.bmiHeader = BITMAPINFOHEADER {

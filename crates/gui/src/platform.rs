@@ -22,6 +22,40 @@ static DONT_CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 
 /// 复制一个文件或整个目录。默认快速模式：只核对大小，不逐字节比较。
 #[allow(dead_code)]
+/// Windows 已知文件夹（文档、下载、桌面……）的真实路径。
+///
+/// 不能自己拼 `%USERPROFILE%\Documents`：用户可能把文档挪到了 D 盘，
+/// 也可能被 OneDrive 接管，只有 `SHGetKnownFolderPath` 知道真实位置。
+#[cfg(windows)]
+pub fn known_folder(id: u128) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
+
+    let guid = windows_sys::core::GUID::from_u128(id);
+    let mut ptr: *mut u16 = std::ptr::null_mut();
+    let hr = unsafe { SHGetKnownFolderPath(&guid, 0, std::ptr::null_mut(), &mut ptr) };
+    if hr < 0 || ptr.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    unsafe {
+        while *ptr.add(len) != 0 {
+            len += 1;
+        }
+    }
+    let s = unsafe { std::slice::from_raw_parts(ptr, len) };
+    let path = std::path::PathBuf::from(String::from_utf16_lossy(s));
+    unsafe { CoTaskMemFree(ptr as *const std::ffi::c_void) };
+    Some(path)
+}
+
+#[cfg(not(windows))]
+pub fn known_folder(_id: u128) -> Option<std::path::PathBuf> {
+    None
+}
+
+/// 复制一个文件或整个目录。默认快速模式：只核对大小，不逐字节比较。
+#[allow(dead_code)]
 pub fn copy_path(src: &Path, dst: &Path) -> std::io::Result<()> {
     copy_path_paced(src, dst, CopyMode::Fast, &|_| {}, &|_| {}, &|_| {}, &DONT_CANCEL)
 }
