@@ -5196,17 +5196,21 @@ fn menu_this_pc_row(ui: &mut Ui, lang: Lang, open: bool) -> bool {
         );
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let chev = egui::Rect::from_center_size(
-        pos2(rect.left() + 5.0, rect.center().y),
-        vec2(10.0, 10.0),
-    );
-    ui.painter().text(
-        chev.center(),
-        egui::Align2::CENTER_CENTER,
-        if open { "▾" } else { "▸" },
-        egui::FontId::proportional(10.0),
-        theme::FAINT,
-    );
+    // 展开箭头用线段画，不用字体里的几何符号：界面字体没有 ▾ / ▸，
+    // 会渲染成一个缺字小方块（tofu）。
+    let c = pos2(rect.left() + 5.0, rect.center().y);
+    let arrow = egui::Stroke::new(1.2, theme::FAINT);
+    if open {
+        ui.painter()
+            .line_segment([pos2(c.x - 3.5, c.y - 1.5), pos2(c.x, c.y + 2.0)], arrow);
+        ui.painter()
+            .line_segment([pos2(c.x, c.y + 2.0), pos2(c.x + 3.5, c.y - 1.5)], arrow);
+    } else {
+        ui.painter()
+            .line_segment([pos2(c.x - 1.5, c.y - 3.5), pos2(c.x + 2.0, c.y)], arrow);
+        ui.painter()
+            .line_segment([pos2(c.x + 2.0, c.y), pos2(c.x - 1.5, c.y + 3.5)], arrow);
+    }
     let icon_rect = egui::Rect::from_center_size(
         pos2(rect.left() + 18.0, rect.center().y),
         vec2(16.0, 16.0),
