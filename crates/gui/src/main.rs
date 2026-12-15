@@ -250,6 +250,8 @@ struct Pane {
     cwd: PathBuf,
     input: String,
     entries: Vec<Entry>,
+    /// 上次扫描这个目录时被权限拒绝了（读不了）。空目录里要说清原因，不能只留白。
+    denied: bool,
     /// 光标：我在看哪一行。键盘移动、右键、双击都作用于它。
     cursor: Option<usize>,
     /// 标记：我要对哪些文件下手。空 = 没专门标记，操作就作用于光标那一个。
@@ -266,6 +268,8 @@ struct Pane {
     /// 地址栏上一帧有没有焦点。边框颜色要在绘制之前定，而焦点是绘制之后才知道的，
     /// 所以用上一帧的状态——差一帧肉眼看不出来（哨兵的外链图标也是这么做的）。
     addr_focus: bool,
+    /// 刚按 F4 / Ctrl+L 进地址栏：第一帧把整段路径选中（和资源管理器一样，直接敲就替换）。
+    addr_fresh: bool,
     /// 浏览器式的历史：走过的目录按顺序记下来，前进/后退就是移动游标。
     /// 这是每个窗格各自独立的，跟另一个窗格无关。
     history: Vec<PathBuf>,
@@ -281,6 +285,9 @@ struct Pane {
     /// 排序键：名称 / 大小 / 修改时间。目录始终在文件前面。
     sort: SortKey,
     sort_desc: bool,
+    /// 测试用：上一帧每个条目在屏幕上的矩形，测试据此点得准。
+    #[cfg(test)]
+    test_rects: Vec<(usize, egui::Rect)>,
 }
 
 impl Pane {
@@ -291,16 +298,20 @@ impl Pane {
             cwd,
             input,
             entries: Vec::new(),
+            denied: false,
             cursor: None,
             marks: std::collections::BTreeSet::new(),
             id,
             addr_focus: false,
+            addr_fresh: false,
             history: vec![hist0],
             hist_pos: 0,
             view: ViewMode::Grid,
             marquee: None,
             sort: SortKey::Name,
             sort_desc: false,
+            #[cfg(test)]
+            test_rects: Vec::new(),
         }
     }
     /// 按当前排序键重排。目录始终在文件前面，
@@ -626,6 +637,8 @@ struct Renaming {
     side: usize,
     idx: usize,
     text: String,
+    /// 刚进入改名：第一帧要把文件名主干选中（和资源管理器一样，直接敲字替换）。
+    fresh: bool,
 }
 
 /// 权限对话框。
@@ -763,6 +776,8 @@ struct App {
     /// 写入系统剪贴板时的序号。剪切搬完后只清自己写的那一份。
     clip_seq: Option<u32>,
     renaming: Option<Renaming>,
+    /// 重新扫描后要重新选中的条目（改名之后光标不能丢）。
+    pending_select: Option<(usize, PathBuf)>,
     perm: Option<PermDialog>,
     /// 操作结果提示：文字 + 是否出错 + 出现时刻。几秒后自己消失。
     notice: Option<(String, bool, Instant)>,
@@ -904,18 +919,12 @@ fn data_dir() -> PathBuf {
 }
 
 impl App {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        theme::install(&cc.egui_ctx);
-        let start_left = std::env::var("SKYARC_START")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| default_start(0));
-        let start_right = std::env::var("SKYARC_START_RIGHT")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| default_start(1));
+    /// 最小可运行状态：不碰托盘、不读 state.json。真正启动和单元测试共用。
+    fn base(ctx: &egui::Context, start_left: PathBuf, start_right: PathBuf) -> Self {
+        theme::install(ctx);
         let extra_left = default_start(0);
         let extra_right = default_start(1);
-
-        let mut app = Self {
+        let app = Self {
             panes: [
                 Pane::new(start_left, "pane_0"),
                 Pane::new(start_right, "pane_1"),
@@ -936,12 +945,7 @@ impl App {
             confirm_close: false,
             qa_hid: false,
             qa_frames: 0,
-            tray_ok: {
-                // 把 egui 的 Context 交出去：托盘事件回来时要靠它叫醒主循环
-                let ok = tray::init(cc.egui_ctx.clone());
-                term::log(&format!("托盘：{}", if ok { "已就绪，点关闭会收进来" } else { "不可用，点关闭按正常退出" }));
-                ok
-            },
+            tray_ok: false,
             term_shell: None,
             term_err: None,
             term_split: 0.5,
@@ -972,12 +976,32 @@ impl App {
             },
             clip_seq: None,
             renaming: None,
+            pending_select: None,
             perm: None,
             notice: None,
-            shot_path: std::env::var("SKYARC_SCREENSHOT").ok(),
+            shot_path: None,
             shot_state: ShotState::Idle,
             frames: 0,
         };
+        app
+    }
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        theme::install(&cc.egui_ctx);
+        let start_left = std::env::var("SKYARC_START")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| default_start(0));
+        let start_right = std::env::var("SKYARC_START_RIGHT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| default_start(1));
+
+        let mut app = Self::base(&cc.egui_ctx, start_left, start_right);
+        app.tray_ok = {
+            // 把 egui 的 Context 交出去：托盘事件回来时要靠它叫醒主循环
+            let ok = tray::init(cc.egui_ctx.clone());
+            term::log(&format!("托盘：{}", if ok { "已就绪，点关闭会收进来" } else { "不可用，点关闭按正常退出" }));
+            ok
+        };
+        app.shot_path = std::env::var("SKYARC_SCREENSHOT").ok();
         // 这里只放「窗口出现必须的东西」：两栏的目录列表。
         //
         // 账本**不在这儿读**。它是启动路径上唯一会随数据量增长的一步——
@@ -1063,6 +1087,7 @@ impl App {
                     side: 0,
                     idx: 0,
                     text: e.name.clone(),
+                    fresh: true,
                 });
             }
         }
@@ -1356,11 +1381,28 @@ impl App {
             self.note_err(e);
         }
         self.entries_ver = self.entries_ver.wrapping_add(1);
-        let pane = self.pane(d.side);
+        // 重新扫描后光标留在原来那个条目上；改名换了路径的，用 pending_select 指回来。
+        let prev_path = self
+            .pane_ref(d.side)
+            .cursor
+            .and_then(|i| self.pane_ref(d.side).entries.get(i))
+            .map(|e| e.path.clone());
+        let mut want = prev_path;
+        if let Some((ps, pp)) = &self.pending_select {
+            if *ps == d.side {
+                want = Some(pp.clone());
+            }
+        }
+        let side = d.side;
+        let pane = self.pane(side);
         pane.entries = out;
+        pane.denied = d.denied;
         pane.sort_entries();
-        pane.cursor = None;
+        pane.cursor = want.and_then(|p| pane.entries.iter().position(|e| e.path == p));
         pane.marks.clear();
+        if self.pending_select.as_ref().map(|(s, _)| *s == side).unwrap_or(false) {
+            self.pending_select = None;
+        }
     }
     fn poll_bg(&mut self, ctx: &egui::Context) {
         while let Some(msg) = self.bg.poll() {
@@ -1397,6 +1439,8 @@ impl App {
             pane.cursor = None;
             pane.marks.clear();
         }
+        // 条目清空了，过滤缓存必须作废，否则下一帧还会拿旧下标去索引空列表。
+        self.entries_ver = self.entries_ver.wrapping_add(1);
         self.load_pane(side);
         // 内嵌终端跟着走：在左边进到哪个目录，终端就在哪个目录。
         // 只跟随界面导航，不跟随终端里手打的 cd——那会把人自己敲的路径抢回去。
@@ -1426,6 +1470,8 @@ impl App {
             pane.cursor = None;
             pane.marks.clear();
         }
+        // 条目清空了，过滤缓存必须作废，否则下一帧还会拿旧下标去索引空列表。
+        self.entries_ver = self.entries_ver.wrapping_add(1);
         self.load_pane(side);
         if let Some(t) = &mut self.term {
             if t.open && t.alive() {
@@ -1722,6 +1768,7 @@ impl App {
                         side,
                         idx,
                         text,
+                        fresh: true,
                     });
                 }
                 self.undo.push_back(UndoOp {
@@ -1745,7 +1792,7 @@ impl App {
         if let Some(idx) = pane.entries.iter().position(|e| e.name == name) {
             pane.cursor = Some(idx);
             let text = pane.entries[idx].name.clone();
-            self.renaming = Some(Renaming { side, idx, text });
+            self.renaming = Some(Renaming { side, idx, text, fresh: true });
         }
         let msg = self.lang.t("已新建", "Created").to_string();
         self.note_ok(msg);
@@ -1775,6 +1822,7 @@ impl App {
             }
             match std::fs::rename(&path, &target) {
                 Ok(()) => {
+                    self.pending_select = Some((r.side, target.clone()));
                     self.load_all();
                     self.note_ok("已改名");
                 }
@@ -2322,6 +2370,10 @@ impl Drop for App {
     /// 节流是一秒一次，用户完全可能拖完分割线三秒内就关窗口——
     /// 那一下就不能靠节流赌运气了。
     fn drop(&mut self) {
+        // 测试里不落盘，别把真实用户的 state.json 覆盖掉。
+        if cfg!(test) {
+            return;
+        }
         let j = self.state_json();
         self.write_state(&j);
     }
@@ -2329,6 +2381,13 @@ impl Drop for App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.ui_impl(ui);
+    }
+}
+
+impl App {
+    /// 真正的界面绘制。抽出来是为了让测试能脱离 eframe 直接喂输入事件。
+    fn ui_impl(&mut self, ui: &mut Ui) {
         // 首帧耗时：图标光栅化、字体、第一张缩略图都在这一帧里。
         // 它决定窗口「出来」的那一下顺不顺。
         let t_frame = std::time::Instant::now();
@@ -2788,6 +2847,7 @@ impl eframe::App for App {
                     side,
                     idx,
                     text: name,
+                    fresh: true,
                 });
             }
         }
@@ -2828,7 +2888,18 @@ impl eframe::App for App {
                 Ok(shell_menu::MenuAction::Shell) => self.load_all(),
                 Ok(shell_menu::MenuAction::Created(name)) => self.after_new_item(side, name),
                 Ok(shell_menu::MenuAction::None) => {}
-                Err(e) => self.note_err(e),
+                Err(e) => {
+                    // 新建/菜单命令失败如果是权限问题，和搬运一样给「以管理员身份重启」，
+                    // 不要只在底栏刷一行红字。
+                    let denied = e.contains("拒绝访问")
+                        || e.contains("Access is denied")
+                        || e.contains("os error 5");
+                    if denied && !platform::is_elevated() {
+                        self.elevate_prompt = true;
+                    } else {
+                        self.note_err(e);
+                    }
+                }
             }
         }
 
@@ -3631,6 +3702,10 @@ impl App {
     /// 而完全不节流又会丢最后一次。所以：变了才写、最多一秒一次，
     /// 再加上退出时无条件写一次（见 Drop）。
     fn persist_maybe(&mut self) {
+        // 测试里不落盘。
+        if cfg!(test) {
+            return;
+        }
         let now = self.state_json();
         if now == self.last_state {
             return;
@@ -4496,6 +4571,22 @@ You will need to repeat the drag after restart.",
             }
             return;
         }
+        // Tab 切窗格必须在「输入框有焦点就不抢键」之前处理：
+        // egui 会把 Tab 当成焦点切换（跳到搜索框），那样第二次 Tab 就不生效了。
+        if ui.input(|i| i.key_pressed(egui::Key::Tab))
+            && !self.pane_ref(self.active).addr_focus
+            && self.renaming.is_none()
+        {
+            if let Some(id) = ui.memory(|m| m.focused()) {
+                ui.memory_mut(|m| m.surrender_focus(id));
+            }
+            let next = match self.active {
+                1 => 0,
+                _ => 1,
+            };
+            self.set_active(next);
+            return;
+        }
         // 有输入框（地址栏、重命名、权限窗）有焦点时不抢键。
         if ui.ctx().egui_wants_keyboard_input() {
             return;
@@ -4544,18 +4635,12 @@ You will need to repeat the drag after restart.",
             self.do_undo();
             return;
         }
-        if key(egui::Key::Tab) {
-            let next = match self.active {
-                1 => 0,
-                _ => 1,
-            };
-            self.set_active(next);
-            return;
-        }
+
         // Ctrl+L / Alt+D：资源管理器同一套，直接编辑地址栏。
         if (m.command && key(egui::Key::L)) || (m.alt && key(egui::Key::D)) {
             let pane = self.pane(self.active);
             pane.addr_focus = true;
+            pane.addr_fresh = true;
             pane.input = pane.cwd.display().to_string();
             return;
         }        // Alt+← / Alt+→：跟浏览器同一套（Linux 桌面上这个组合也被文件管理器通用）
@@ -4581,6 +4666,7 @@ You will need to repeat the drag after restart.",
         if key(egui::Key::F4) {
             let pane = self.pane(self.active);
             pane.addr_focus = true;
+            pane.addr_fresh = true;
             pane.input = pane.cwd.display().to_string();
             return;
         }
@@ -4602,7 +4688,7 @@ You will need to repeat the drag after restart.",
             let side = self.active;
             if let Some(idx) = self.pane_ref(side).cursor {
                 if let Some(name) = self.pane_ref(side).entries.get(idx).map(|e| e.name.clone()) {
-                    self.renaming = Some(Renaming { side, idx, text: name });
+                    self.renaming = Some(Renaming { side, idx, text: name, fresh: true });
                 }
             }
             return;
@@ -5368,6 +5454,24 @@ fn inline_rename(
     if !resp.has_focus() {
         resp.request_focus();
     }
+    if r.fresh {
+        r.fresh = false;
+        // 资源管理器进改名时会选中文件名主干（不含扩展名），直接敲字就替换；
+        // 新建出来的条目还没有扩展名，等于全选。
+        let chars: Vec<char> = r.text.chars().collect();
+        let end = chars
+            .iter()
+            .rposition(|&c| c == '.')
+            .filter(|&dot| dot > 0)
+            .unwrap_or(chars.len());
+        if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
+            st.cursor.set_char_range(Some(egui::text_selection::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(end),
+            )));
+            egui::TextEdit::store_state(ui.ctx(), id, st);
+        }
+    }
     let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
     if esc {
@@ -5493,6 +5597,19 @@ fn pane_ui(
                                     .frame(Frame::NONE)
                                     .font(egui::TextStyle::Monospace),
                             );
+                            if pane.addr_fresh {
+                                pane.addr_fresh = false;
+                                let n = pane.input.chars().count();
+                                if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), te_id) {
+                                    st.cursor.set_char_range(Some(
+                                        egui::text_selection::CCursorRange::two(
+                                            egui::text::CCursor::new(0),
+                                            egui::text::CCursor::new(n),
+                                        ),
+                                    ));
+                                    egui::TextEdit::store_state(ui.ctx(), te_id, st);
+                                }
+                            }
                             // 失焦就退回面包屑；Esc 也退（不导航）
                             if resp.lost_focus() {
                                 pane.addr_focus = false;
@@ -5518,6 +5635,7 @@ fn pane_ui(
                         }
                         if want_edit {
                             pane.addr_focus = true;
+                            pane.addr_fresh = true;
                             pane.input = pane.cwd.display().to_string();
                             ui.memory_mut(|m| m.request_focus(te_id));
                         }
@@ -5698,6 +5816,9 @@ fn pane_ui(
         ui.add_space(4.0);
     }
 
+    #[cfg(test)]
+    pane.test_rects.clear();
+
     // —— 文件列表 ——
     egui::ScrollArea::vertical()
         .id_salt(pane.id)
@@ -5775,6 +5896,11 @@ fn pane_ui(
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
+                if i >= pane.entries.len() {
+                    continue;
+                }
+                #[cfg(test)]
+                pane.test_rects.push((i, rect));
                 let e = &pane.entries[i];
                 let marked = pane.marks.contains(&i);
                 let focused = pane.cursor == Some(i);
@@ -5887,6 +6013,22 @@ fn pane_ui(
                     egui::StrokeKind::Inside,
                 );
             }
+
+            // 目录读不了（权限拒绝）时说清楚，不要只留一片空白。
+            // 资源管理器这里会写「你当前无权访问该文件夹」。
+            if pane.entries.is_empty() && pane.denied && pane.marquee.is_none() {
+                ui.add_space(36.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new(lang.t(
+                            "无法读取此文件夹：拒绝访问",
+                            "You don't have permission to view this folder",
+                        ))
+                        .size(12.0)
+                        .color(theme::DIM),
+                    );
+                });
+            }
         });
 
     out
@@ -5930,6 +6072,11 @@ fn grid_rows(
         if !ui.is_rect_visible(tile) {
             continue;
         }
+        if idx >= pane.entries.len() {
+            continue;
+        }
+        #[cfg(test)]
+        pane.test_rects.push((idx, tile));
         // 先取副本：下面要改 pane.cursor，不能再持有 entries 的借用。
         let (path, name, is_dir, mt) = {
             let e = &pane.entries[idx];
@@ -6613,7 +6760,7 @@ fn transfer_paths(
     let kind = if cut { transfer::Kind::Move } else { transfer::Kind::Copy };
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let (moved, problems, _) =
-        transfer::run_job(&paths, dest, kind, platform::CopyMode::from_env(), &|_| {}, &|_| {}, &|_| {}, &cancel, |_, _| {});
+        transfer::run_job(&paths, dest, kind, transfer::Via::Drag, platform::CopyMode::from_env(), &|_| {}, &|_| {}, &|_| {}, &cancel, |_, _| {});
     (moved, problems.into_iter().next())
 }
 
@@ -6789,5 +6936,357 @@ mod filter_qa {
         };
         assert_ne!(tint(&e, on), tint(&e, off));
         assert_eq!(tint(&e, off), theme::TEXT);
+    }
+}
+// ————————————————————— 界面级自动化测试 —————————————————————
+//
+// 这些测试把真正的 egui 输入事件（指针、键盘、文字）喂给 App::ui_impl，
+// 走的是和窗口里一模一样的代码路径：点选、双击、F2/F7、Delete、Ctrl+C/V……
+// 不依赖 Windows 桌面，也不弹任何窗口。
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+
+    struct Ui {
+        ctx: egui::Context,
+        app: App,
+        t: f64,
+    }
+
+    impl Ui {
+        fn new(left: &Path, right: &Path, view: ViewMode) -> Self {
+            let ctx = egui::Context::default();
+            let mut app = App::base(&ctx, left.to_path_buf(), right.to_path_buf());
+            for (i, dir) in [(0usize, left), (1usize, right)] {
+                let p = dir.to_path_buf();
+                let pane = &mut app.panes[i];
+                pane.cwd = p.clone();
+                pane.input = p.to_string_lossy().into_owned();
+                pane.history = vec![p];
+                pane.hist_pos = 0;
+                pane.view = view;
+            }
+            app.load_all_sync();
+            app.booted = true;
+            let mut ui = Self { ctx, app, t: 10.0 };
+            ui.idle();
+            ui
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>, _modifiers: egui::Modifiers) {
+            self.t += 0.05;
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1000.0),
+                )),
+                events,
+                focused: true,
+                time: Some(self.t),
+                ..Default::default()
+            };
+            let app = &mut self.app;
+            let mut out = self.ctx.run_ui(raw, |ui| app.ui_impl(ui));
+            // 无头环境没有真正的 GPU 纹理管理器，帧末把纹理增量清掉（否则 Drop 会 panic）。
+            out.textures_delta.clear();
+        }
+
+        fn idle(&mut self) {
+            self.frame(Vec::new(), egui::Modifiers::NONE);
+        }
+
+        fn key(&mut self, key: egui::Key, mods: egui::Modifiers) {
+            // egui 的 InputState::modifiers 只认 ModifiersChanged 事件（和真窗口一致）。
+            self.frame(vec![egui::Event::ModifiersChanged(mods)], mods);
+            self.frame(
+                vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: mods,
+                }],
+                mods,
+            );
+            self.frame(
+                vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: false,
+                    repeat: false,
+                    modifiers: mods,
+                }],
+                mods,
+            );
+            self.frame(
+                vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+                egui::Modifiers::NONE,
+            );
+            self.idle();
+        }
+
+        fn type_text(&mut self, s: &str) {
+            for ch in s.chars() {
+                self.frame(
+                    vec![egui::Event::Text(ch.to_string())],
+                    egui::Modifiers::NONE,
+                );
+            }
+            self.idle();
+        }
+
+        fn click_at(&mut self, pos: egui::Pos2) {
+            self.frame(vec![egui::Event::PointerMoved(pos)], egui::Modifiers::NONE);
+            self.frame(
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                egui::Modifiers::NONE,
+            );
+            self.frame(
+                vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                egui::Modifiers::NONE,
+            );
+            self.idle();
+        }
+
+        /// 连点两下（同一位置、间隔一帧），走 egui 自己的双击识别。
+        fn double_click_at(&mut self, pos: egui::Pos2) {
+            self.click_at(pos);
+            self.t += 0.01;
+            self.click_at(pos);
+        }
+
+        fn rect_of(&self, name: &str) -> egui::Rect {
+            let pane = &self.app.panes[0];
+            let idx = pane
+                .entries
+                .iter()
+                .position(|e| e.name == name)
+                .unwrap_or_else(|| panic!("目录里没有 {name}"));
+            pane.test_rects
+                .iter()
+                .find(|(i, _)| *i == idx)
+                .map(|(_, r)| *r)
+                .unwrap_or_else(|| panic!("这一帧没画出 {name} 的矩形"))
+        }
+
+        fn click_item(&mut self, name: &str) {
+            let r = self.rect_of(name);
+            self.click_at(r.center());
+        }
+
+        /// 让后台任务（搬运、删除、扫描）跑完并回到界面。
+        fn pump_until(&mut self, done: impl Fn(&App) -> bool, ms: u64) -> bool {
+            let start = std::time::Instant::now();
+            while start.elapsed().as_millis() < ms as u128 {
+                self.idle();
+                std::thread::sleep(std::time::Duration::from_millis(30));
+                if done(&self.app) {
+                    return true;
+                }
+            }
+            false
+        }
+    }
+
+    fn temp_pair(tag: &str) -> (PathBuf, PathBuf) {
+        let base = std::env::temp_dir().join(format!("skynet-ui-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let left = base.join("L");
+        let right = base.join("R");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(&right).unwrap();
+        (left, right)
+    }
+
+    #[test]
+    fn click_selects_the_tile() {
+        let (l, r) = temp_pair("click");
+        std::fs::write(l.join("a.txt"), b"a").unwrap();
+        std::fs::write(l.join("b.txt"), b"b").unwrap();
+        let mut ui = Ui::new(&l, &r, ViewMode::Grid);
+        assert_eq!(ui.app.panes[0].cursor, None);
+        ui.click_item("b.txt");
+        let idx = ui.app.panes[0].entries.iter().position(|e| e.name == "b.txt").unwrap();
+        assert_eq!(ui.app.panes[0].cursor, Some(idx), "点格子应该选中它");
+        ui.click_item("a.txt");
+        let idx_a = ui.app.panes[0].entries.iter().position(|e| e.name == "a.txt").unwrap();
+        assert_eq!(ui.app.panes[0].cursor, Some(idx_a), "点另一个应该换选中");
+        let _ = std::fs::remove_dir_all(&l);
+    }
+
+    #[test]
+    fn double_click_enters_folder() {
+        let (l, r) = temp_pair("dbl");
+        std::fs::create_dir_all(l.join("sub")).unwrap();
+        std::fs::write(l.join("sub").join("in.txt"), b"x").unwrap();
+        std::fs::write(l.join("a.txt"), b"a").unwrap();
+        let mut ui = Ui::new(&l, &r, ViewMode::Grid);
+        let rect = ui.rect_of("sub");
+        ui.double_click_at(rect.center());
+        assert!(ui.pump_until(|a| a.panes[0].cwd == l.join("sub"), 3000), "双击目录应该进去");
+        let _ = std::fs::remove_dir_all(&l);
+    }
+
+    #[test]
+    fn enter_opens_folder_and_backspace_goes_up() {
+        let (l, r) = temp_pair("enter");
+        std::fs::create_dir_all(l.join("sub")).unwrap();
+        let mut ui = Ui::new(&l, &r, ViewMode::List);
+        ui.key(egui::Key::ArrowDown, egui::Modifiers::NONE);
+        assert_eq!(ui.app.panes[0].cursor, Some(0), "↓ 应该选中第一项");
+        ui.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(ui.pump_until(|a| a.panes[0].cwd == l.join("sub"), 3000), "回车应该进入目录");
+        ui.key(egui::Key::Backspace, egui::Modifiers::NONE);
+        assert!(ui.pump_until(|a| a.panes[0].cwd == l, 3000), "Backspace 应该回到上一级");
+        let _ = std::fs::remove_dir_all(&l);
+    }
+
+    #[test]
+    fn f7_creates_folder_and_typing_renames_it() {
+        let (l, r) = temp_pair("f7");
+        let mut ui = Ui::new(&l, &r, ViewMode::Grid);
+        ui.key(egui::Key::F7, egui::Modifiers::NONE);
+        assert!(l.join("新建文件夹").is_dir(), "F7 应该立刻建出目录");
+        assert!(ui.app.renaming.is_some(), "新建之后应该直接进入改名");
+        ui.type_text("hello");
+        ui.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(l.join("hello").is_dir(), "敲完名字回车应该改名成 hello");
+        assert!(!l.join("新建文件夹").exists());
+        let _ = std::fs::remove_dir_all(&l);
+    }
+
+    #[test]
+    fn f2_renames_and_keeps_extension() {
+        let (l, r) = temp_pair("f2");
+        std::fs::write(l.join("alpha.txt"), b"a").unwrap();
+        let mut ui = Ui::new(&l, &r, ViewMode::Grid);
+        ui.click_item("alpha.txt");
+        ui.key(egui::Key::F2, egui::Modifiers::NONE);
+        assert!(ui.app.renaming.is_some(), "F2 应该进入就地改名");
+        // 改名框默认选中主干（alpha），直接敲字应该替换主干、保留 .txt
+        ui.type_text("beta");
+        ui.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(l.join("beta.txt").exists(), "应该变成 beta.txt（扩展名保留）");
+        assert!(!l.join("alpha.txt").exists());
+        let idx = ui.app.panes[0].entries.iter().position(|e| e.name == "beta.txt").unwrap();
+        assert_eq!(ui.app.panes[0].cursor, Some(idx), "改名后光标应该还停在那一项");
+        let _ = std::fs::remove_dir_all(&l);
+    }
+
+    #[test]
+    fn shift_delete_removes_file() {
+        let (l, r) = temp_pair("del");
+        std::fs::write(l.join("doomed.txt"), b"x").unwrap();
+        let mut ui = Ui::new(&l, &r, ViewMode::Grid);
+        ui.click_item("doomed.txt");
+        ui.key(egui::Key::Delete, egui::Modifiers::SHIFT);
+        assert!(
+            ui.pump_until(|_| !l.join("doomed.txt").exists(), 4000),
+            "Shift+Delete 应该永久删除"
+        );
+        let _ = std::fs::remove_dir_all(&l);
+    }
+
+    #[test]
+    fn ctrl_c_ctrl_v_copies_file_in_place() {
+        let (l, r) = temp_pair("copy");
+        std::fs::write(l.join("a.txt"), b"hello").unwrap();
+        let mut ui = Ui::new(&l, &r, ViewMode::Grid);
+        ui.click_item("a.txt");
+        ui.key(egui::Key::C, egui::Modifiers::COMMAND);
+        ui.key(egui::Key::V, egui::Modifiers::COMMAND);
+        let copied = ui.pump_until(
+            |_| std::fs::read_dir(&l).map(|d| d.count()).unwrap_or(0) >= 2,
+            5000,
+        );
+        assert!(copied, "Ctrl+C / Ctrl+V 应该在同目录粘出一份副本");
+        let names: Vec<String> = std::fs::read_dir(&l)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().any(|n| n != "a.txt"), "应该多出一个副本：{names:?}");
+        let _ = std::fs::remove_dir_all(&l);
+    }
+
+    #[test]
+    fn ctrl_a_selects_all() {
+        let (l, r) = temp_pair("selall");
+        for n in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(l.join(n), b"x").unwrap();
+        }
+        let mut ui = Ui::new(&l, &r, ViewMode::Grid);
+        ui.key(egui::Key::A, egui::Modifiers::COMMAND);
+        assert_eq!(ui.app.panes[0].marks.len(), 3, "Ctrl+A 应该全选");
+        let _ = std::fs::remove_dir_all(&l);
+    }
+
+    #[test]
+    fn f4_address_bar_selects_path_and_navigates() {
+        let (l, r) = temp_pair("addr");
+        std::fs::create_dir_all(l.join("deep")).unwrap();
+        let mut ui = Ui::new(&l, &r, ViewMode::Grid);
+        ui.key(egui::Key::F4, egui::Modifiers::NONE);
+        assert!(ui.app.panes[0].addr_focus, "F4 应该聚焦地址栏");
+        let target = l.join("deep");
+        // F4 进地址栏时整段路径是选中的：直接敲字应该替换掉，不是接在后面。
+        ui.type_text(&target.to_string_lossy());
+        assert_eq!(
+            ui.app.panes[0].input,
+            target.to_string_lossy(),
+            "F4 之后直接敲路径应该替换原路径"
+        );
+        ui.key(egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(ui.pump_until(|a| a.panes[0].cwd == target, 3000), "地址栏输入路径回车应该跳过去");
+        let _ = std::fs::remove_dir_all(&l);
+    }
+
+    #[test]
+    fn tab_switches_active_pane() {
+        let (l, r) = temp_pair("tab");
+        let mut ui = Ui::new(&l, &r, ViewMode::Grid);
+        assert_eq!(ui.app.active, 0);
+        ui.key(egui::Key::Tab, egui::Modifiers::NONE);
+        assert_eq!(ui.app.active, 1, "Tab 应该切到另一栏");
+        ui.key(egui::Key::Tab, egui::Modifiers::NONE);
+        assert_eq!(ui.app.active, 0, "再按一次切回来（egui 的焦点导航不能抢走 Tab）");
+        let _ = std::fs::remove_dir_all(&l);
+    }
+
+    #[test]
+    fn f1_toggles_shortcut_help_and_esc_closes() {
+        let (l, r) = temp_pair("f1");
+        let mut ui = Ui::new(&l, &r, ViewMode::Grid);
+        ui.key(egui::Key::F1, egui::Modifiers::NONE);
+        assert!(ui.app.shortcuts_open, "F1 应该打开快捷键说明");
+        ui.key(egui::Key::Escape, egui::Modifiers::NONE);
+        assert!(!ui.app.shortcuts_open, "Esc 应该关掉");
+        let _ = std::fs::remove_dir_all(&l);
+    }
+
+    #[test]
+    fn f5_refresh_keeps_the_selection() {
+        let (l, r) = temp_pair("f5");
+        std::fs::write(l.join("a.txt"), b"a").unwrap();
+        std::fs::write(l.join("b.txt"), b"b").unwrap();
+        let mut ui = Ui::new(&l, &r, ViewMode::Grid);
+        ui.click_item("b.txt");
+        let idx = ui.app.panes[0].entries.iter().position(|e| e.name == "b.txt").unwrap();
+        assert_eq!(ui.app.panes[0].cursor, Some(idx));
+        std::fs::write(l.join("c.txt"), b"c").unwrap();
+        ui.key(egui::Key::F5, egui::Modifiers::NONE);
+        assert!(ui.pump_until(|a| a.panes[0].entries.iter().any(|e| e.name == "c.txt"), 3000));
+        let idx2 = ui.app.panes[0].entries.iter().position(|e| e.name == "b.txt").unwrap();
+        assert_eq!(ui.app.panes[0].cursor, Some(idx2), "刷新之后光标应该还在原来的文件上");
+        let _ = std::fs::remove_dir_all(&l);
     }
 }

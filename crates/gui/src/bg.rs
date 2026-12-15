@@ -25,6 +25,9 @@ pub struct DirScan {
     pub cwd: PathBuf,
     pub entries: Vec<RawEntry>,
     pub err: Option<String>,
+    /// 这个目录因为权限被拒绝而读不了（别人的用户目录、系统保护目录）。
+    /// 界面据此显示「无法读取」，而不是一片空白。
+    pub denied: bool,
 }
 
 pub enum Msg {
@@ -99,6 +102,7 @@ fn is_hidden(name: &str, _md: Option<&std::fs::Metadata>) -> bool {
 pub fn scan_dir(side: usize, gen: u64, cwd: PathBuf) -> Msg {
     let mut entries = Vec::new();
     let mut err = None;
+    let mut denied = false;
     match std::fs::read_dir(&cwd) {
         Ok(rd) => {
             for e in rd.flatten() {
@@ -121,7 +125,9 @@ pub fn scan_dir(side: usize, gen: u64, cwd: PathBuf) -> Msg {
             // 被 ACL 改过、或者网络盘暂时不可用。底栏是操作反馈区，不是
             // 错误日志；这种「进不去」不需要每次启动都喊一遍。
             // 其它错误仍然上报，避免把真正的磁盘故障吞掉。
-            if e.kind() != std::io::ErrorKind::PermissionDenied {
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                denied = true;
+            } else {
                 err = Some(format!("读目录失败 {}：{e}", cwd.display()));
             }
         }
@@ -132,6 +138,7 @@ pub fn scan_dir(side: usize, gen: u64, cwd: PathBuf) -> Msg {
         cwd,
         entries,
         err,
+        denied,
     })
 }
 

@@ -162,6 +162,7 @@ pub fn run_job(
     paths: &[PathBuf],
     dest: &Path,
     kind: Kind,
+    via: Via,
     mode: platform::CopyMode,
     phase: &(dyn Fn(platform::Phase) + Sync),
     progress: &(dyn Fn(u64) + Sync),
@@ -173,8 +174,9 @@ pub fn run_job(
     // 同名不覆盖的检查必须在并发之前做，否则两个 worker 会抢同一个名字。
     let mut jobs: Vec<(usize, PathBuf, PathBuf, String)> = Vec::new();
     for (i, src) in paths.iter().enumerate() {
-        // 拖回原目录 / 粘到原目录：跳过。不跳会凭空多出一个「xxx 副本」。
-        if src.parent() == Some(dest) {
+        // 拖回原目录、以及「剪切」后粘回原目录：跳过（等于没动）。
+        // 但「复制」后粘在原目录要生成副本——资源管理器就是这么做的。
+        if src.parent() == Some(dest) && (kind == Kind::Move || matches!(via, Via::Drag)) {
             continue;
         }
         let Some(name) = src.file_name().map(|s| s.to_os_string()) else {
@@ -463,6 +465,7 @@ fn worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>) {
             &job.paths,
             &job.dest,
             kind,
+            job.via,
             job.mode,
             &phase_cb,
             &cb,
@@ -639,6 +642,7 @@ mod tests {
             &[src_dir.join("big.bin")],
             &dst_dir,
             Kind::Copy,
+            Via::Drag,
             platform::CopyMode::Fast,
             &|_| {},
             &|n| {
@@ -682,6 +686,7 @@ mod tests {
             &[src_dir.join("huge.bin")],
             &dst_dir,
             Kind::Copy,
+            Via::Drag,
             platform::CopyMode::Fast,
             &|_| {},
             &|_| {},
@@ -715,6 +720,7 @@ mod tests {
             &[a.join("x.txt")],
             &b,
             Kind::Copy,
+            Via::Drag,
             platform::CopyMode::Fast,
             &|_| {},
             &|_| {},
@@ -757,6 +763,7 @@ mod tests {
             &[a.join("small.txt"), a.join("big.bin")],
             &b,
             Kind::Copy,
+            Via::Drag,
             platform::CopyMode::Fast,
             &|_| {},
             &|_| {},
@@ -805,6 +812,7 @@ mod tests {
             &[a.join("x.txt")],
             &b,
             Kind::Copy,
+            Via::Drag,
             platform::CopyMode::Fast,
             &|_| {},
             &|_| {},
