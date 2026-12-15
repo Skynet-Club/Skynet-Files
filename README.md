@@ -30,7 +30,7 @@
 
 - **单栏 / 双栏 / 三栏**：每栏独立地址、历史、选中项和视图模式。
 - **Windows 系统图标**：文件夹、图片、HTML、DOCX、PDF、压缩包等统一使用资源管理器图标；内容层不再内置自定义文件图标。
-- **资源管理器式地址栏**：逐级面包屑、系统图标、点击跳级；下拉列表与资源管理器导航窗格同序（主文件夹、图库、视频、图片、文档、下载、音乐、桌面、用户、此电脑），每项带系统图标，列表本身不弹悬停提示；下拉宽度与地址栏一致并左右对齐。
+- **资源管理器式地址栏**：逐级面包屑、系统图标、点击跳级；下拉列表与资源管理器导航窗格同序（主文件夹、图库、视频、图片、文档、下载、音乐、桌面、用户，分隔线下是各盘符），每项带系统图标，列表本身不弹悬停提示；下拉宽度与地址栏一致并左右对齐。
 - **完整文件操作**：复制、剪切、粘贴、拖拽、重命名、回收站删除、永久删除、撤销。背景右键菜单里的「新建」按系统 `ShellNew` 模板生成（文件夹、文本文档及已安装程序的模板），新建完直接进入就地改名，和资源管理器一致。
 - **系统剪贴板**：Windows `CF_HDROP`，可从资源管理器复制文件后直接粘进来，也可复制到资源管理器 / 微信 / 聊天工具。
 - **详情列表**：名称 / 大小 / 修改时间列头可点击排序，目录始终在文件前面。
@@ -103,7 +103,7 @@ cargo build --release -p skynet-files
 
 - **One / two / three panes**: independent path, history, selection and view mode per pane.
 - **Windows shell icons**: folders, images, HTML, DOCX, PDF and archives use Explorer icons. No custom file-type icons in the content layer.
-- **Explorer-style address bar**: breadcrumbs, shell icons, click-to-jump; the dropdown follows the Explorer navigation pane (Home, Gallery, Videos, Pictures, Documents, Downloads, Music, Desktop, user, This PC) with system icons and no hover tooltips, at the same width and edges as the address bar.
+- **Explorer-style address bar**: breadcrumbs, shell icons, click-to-jump; the dropdown follows the Explorer navigation pane (Home, Gallery, Videos, Pictures, Documents, Downloads, Music, Desktop, user, then drives below a divider) with system icons and no hover tooltips, at the same width and edges as the address bar.
 - **Complete file operations**: copy, cut, paste, drag & drop, rename, recycle bin, permanent delete and undo. The background right-click **New** submenu is built from the system `ShellNew` templates (folder, text document, installed apps) and starts inline rename right after creation, matching Explorer.
 - **System clipboard**: writes Windows `CF_HDROP`; paste files copied in Explorer, or copy files into Explorer / WeChat / chat apps.
 - **Details list**: sortable Name / Size / Modified headers, directories first.

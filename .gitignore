@@ -9,3 +9,6 @@
 /dist/windows/*.exe
 /skynet-files-*.zip
 /skynet-files.patch
+
+GPUCache/
+debug.log

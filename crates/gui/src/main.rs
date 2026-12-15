@@ -5056,7 +5056,6 @@ fn menu_location_row(
     _icons: &mut svg_icons::Icons,
     path: &Path,
     current: bool,
-    indent: f32,
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
     if resp.hovered() {
@@ -5068,14 +5067,14 @@ fn menu_location_row(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let icon_rect = egui::Rect::from_center_size(
-        pos2(rect.left() + 16.0 + indent, rect.center().y),
+        pos2(rect.left() + 16.0, rect.center().y),
         vec2(16.0, 16.0),
     );
     let _ = shell_icons::paint(ui.painter(), ui.ctx(), path, true, icon_rect);
     let label = shell_icons::display_name(path)
         .unwrap_or_else(|| path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()));
     ui.painter().text(
-        pos2(rect.left() + 32.0 + indent, rect.center().y),
+        pos2(rect.left() + 32.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
         egui::FontId::proportional(12.0),
@@ -5184,48 +5183,6 @@ fn menu_nav_row(ui: &mut Ui, entry: &NavEntry, current: bool) -> bool {
     resp.clicked()
 }
 
-/// 「此电脑」一行：带展开箭头，点一下展开/收起下面的盘符。
-fn menu_this_pc_row(ui: &mut Ui, lang: Lang, open: bool) -> bool {
-    const PC_ICON: &str = "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(
-            rect.shrink2(vec2(2.0, 1.0)),
-            egui::CornerRadius::same(3),
-            theme::HOVER,
-        );
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    // 展开箭头用线段画，不用字体里的几何符号：界面字体没有 ▾ / ▸，
-    // 会渲染成一个缺字小方块（tofu）。
-    let c = pos2(rect.left() + 5.0, rect.center().y);
-    let arrow = egui::Stroke::new(1.2, theme::FAINT);
-    if open {
-        ui.painter()
-            .line_segment([pos2(c.x - 3.5, c.y - 1.5), pos2(c.x, c.y + 2.0)], arrow);
-        ui.painter()
-            .line_segment([pos2(c.x, c.y + 2.0), pos2(c.x + 3.5, c.y - 1.5)], arrow);
-    } else {
-        ui.painter()
-            .line_segment([pos2(c.x - 1.5, c.y - 3.5), pos2(c.x + 2.0, c.y)], arrow);
-        ui.painter()
-            .line_segment([pos2(c.x + 2.0, c.y), pos2(c.x - 1.5, c.y + 3.5)], arrow);
-    }
-    let icon_rect = egui::Rect::from_center_size(
-        pos2(rect.left() + 18.0, rect.center().y),
-        vec2(16.0, 16.0),
-    );
-    let _ = shell_icons::paint_shell(ui.painter(), ui.ctx(), PC_ICON, icon_rect);
-    ui.painter().text(
-        pos2(rect.left() + 34.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        lang.t("此电脑", "This PC"),
-        egui::FontId::proportional(12.0),
-        theme::DIM,
-    );
-    resp.clicked()
-}
-///
 /// 先把屏幕快照成若干行再绘制：`screen()` 借的是 parser，
 /// 而后面发键盘输入要 `&mut Term`，两者不能同时持有。
 fn draw_term(t: &mut term::Term, ui: &mut Ui) {
@@ -5623,24 +5580,30 @@ fn pane_ui(
                     .max_height(420.0)
                     .show(ui, |ui| {
                         // 和资源管理器导航窗格同一份目录树：主文件夹、图库、
-                        // 视频、图片、文档、下载、音乐、桌面、<用户>、此电脑。
+                        // 视频、图片、文档、下载、音乐、桌面、<用户>，后面跟各盘符。
                         for e in nav_entries(lang) {
                             let current = !e.is_virtual && e.path == pane.cwd;
                             if menu_nav_row(ui, &e, current) {
                                 picked = Some(e.path.clone());
                             }
                         }
-                        let pc_id = ui.make_persistent_id("addr_drop_pc_open");
-                        let mut pc_open = ui
-                            .memory(|m| m.data.get_temp::<bool>(pc_id))
-                            .unwrap_or(true);
-                        if menu_this_pc_row(ui, lang, pc_open) {
-                            pc_open = !pc_open;
-                            ui.memory_mut(|m| m.data.insert_temp(pc_id, pc_open));
-                        }
-                        if pc_open {
-                            for d in drives() {
-                                if menu_location_row(ui, icons, &d, pane.cwd.starts_with(&d), 16.0) {
+                        // 盘符直接跟在后面：「此电脑」那行是多余的——盘符本来
+                        // 就一直在列表里，单放一行既不展开什么也点不动。
+                        let ds = drives();
+                        if !ds.is_empty() {
+                            ui.add_space(3.0);
+                            let (line, _) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), 1.0),
+                                Sense::hover(),
+                            );
+                            ui.painter().hline(
+                                line.x_range(),
+                                line.center().y,
+                                Stroke::new(1.0, theme::FIELD_BORDER),
+                            );
+                            ui.add_space(2.0);
+                            for d in ds {
+                                if menu_location_row(ui, icons, &d, pane.cwd.starts_with(&d)) {
                                     picked = Some(d);
                                 }
                             }
