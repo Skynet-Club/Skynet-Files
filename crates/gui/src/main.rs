@@ -2817,12 +2817,23 @@ impl App {
                     }
                     continue;
                 }
-                let path = self.pane_ref(side).entries.get(idx).map(|e| e.path.clone());
-                if let Some(path) = path {
-                    if std::env::var("SKYARC_DEBUG_DRAG").is_ok() {
-                        eprintln!("[drag] start {:?} {}", side, path.display());
+                // 拖的是「已标记的一堆」就整组一起走；拖的是没标记的那一项才只拖它。
+                let paths: Vec<PathBuf> = {
+                    let pane = self.pane_ref(side);
+                    if pane.marks.contains(&idx) {
+                        pane.targets()
+                    } else {
+                        pane.entries
+                            .get(idx)
+                            .map(|e| vec![e.path.clone()])
+                            .unwrap_or_default()
                     }
-                    self.drag = Some(Drag { paths: vec![path], from: side });
+                };
+                if !paths.is_empty() {
+                    if std::env::var("SKYARC_DEBUG_DRAG").is_ok() {
+                        eprintln!("[drag] start {:?} {} 项（{}）", side, paths.len(), paths[0].display());
+                    }
+                    self.drag = Some(Drag { paths, from: side });
                 }
             }
         });
@@ -7288,5 +7299,64 @@ mod ui_tests {
         let idx2 = ui.app.panes[0].entries.iter().position(|e| e.name == "b.txt").unwrap();
         assert_eq!(ui.app.panes[0].cursor, Some(idx2), "刷新之后光标应该还在原来的文件上");
         let _ = std::fs::remove_dir_all(&l);
+    }
+
+    #[test]
+    fn drag_moves_all_marked_files_to_other_pane() {
+        let (l, r) = temp_pair("dragmulti");
+        for n in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(l.join(n), b"x").unwrap();
+        }
+        let mut ui = Ui::new(&l, &r, ViewMode::Grid);
+        // 拖拽有 800ms 启动保护，测试里把开始时间拨回 10 秒前
+        ui.app.started_at = std::time::Instant::now() - std::time::Duration::from_secs(10);
+        ui.key(egui::Key::A, egui::Modifiers::COMMAND);
+        assert_eq!(ui.app.panes[0].marks.len(), 3, "Ctrl+A 应该选中 3 个文件");
+
+        let start = ui.rect_of("a.txt").center();
+        let right = ui.app.pane_rects[1].center();
+        ui.frame(vec![egui::Event::PointerMoved(start)], egui::Modifiers::NONE);
+        ui.frame(
+            vec![egui::Event::PointerButton {
+                pos: start,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            egui::Modifiers::NONE,
+        );
+        ui.frame(
+            vec![egui::Event::PointerMoved(start + egui::vec2(12.0, 12.0))],
+            egui::Modifiers::NONE,
+        );
+        ui.frame(
+            vec![egui::Event::PointerMoved(start + egui::vec2(40.0, 40.0))],
+            egui::Modifiers::NONE,
+        );
+        let drag = ui.app.drag.as_ref().expect("按住移动应该进入拖动状态");
+        assert_eq!(drag.paths.len(), 3, "拖动应该带上全部 3 个标记文件");
+
+        ui.frame(vec![egui::Event::PointerMoved(right)], egui::Modifiers::NONE);
+        ui.frame(
+            vec![egui::Event::PointerButton {
+                pos: right,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            egui::Modifiers::NONE,
+        );
+        let moved = ui.pump_until(
+            |_| ["a.txt", "b.txt", "c.txt"].iter().all(|n| r.join(n).exists()),
+            6000,
+        );
+        assert!(
+            moved,
+            "松手后三个文件都应该被搬过去（L={:?} 项，R={:?} 项）",
+            std::fs::read_dir(&l).map(|d| d.count()).unwrap_or(0),
+            std::fs::read_dir(&r).map(|d| d.count()).unwrap_or(0)
+        );
+        let _ = std::fs::remove_dir_all(&l);
+        let _ = std::fs::remove_dir_all(&r);
     }
 }
