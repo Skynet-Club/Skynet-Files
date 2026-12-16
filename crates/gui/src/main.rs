@@ -32,7 +32,78 @@
 //! 5. 界面上不出现「账本」「事件」「哈希链」这类内部词。
 
 mod bg;
-mod platform;
+
+/// 单实例：Windows 上用命名互斥量。已经有实例在跑就把它的窗口叫出来，自己直接退出，
+/// 不再起第二个同类进程。
+#[cfg(windows)]
+mod single_instance {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0,
+    };
+    use windows_sys::Win32::System::Threading::{
+        CreateEventW, CreateMutexW, SetEvent, WaitForSingleObject,
+    };
+
+    const MUTEX_NAME: &str = "Local\\SkynetFiles.SingleInstance";
+    const SHOW_EVENT: &str = "Local\\SkynetFiles.ShowWindow";
+
+    /// 第二个实例已经请求过「把窗口亮出来」，界面下一帧消费。
+    pub static SHOW_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// 拿到单实例锁返回 true；已有实例在跑返回 false（并已经叫它显示窗口）。
+    pub fn acquire() -> bool {
+        acquire_named(MUTEX_NAME, SHOW_EVENT)
+    }
+
+    pub fn acquire_named(mutex: &str, event: &str) -> bool {
+        let name = wide(mutex);
+        let h = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
+        if h.is_null() {
+            // 互斥量都建不出来（极少见）：不拦着用户用，最坏情况只是允许多开。
+            return true;
+        }
+        let already = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        if already {
+            // 通知已经在跑的那个实例：把窗口亮出来、抢到前台。
+            let ev_name = wide(event);
+            let ev = unsafe { CreateEventW(std::ptr::null(), 0, 0, ev_name.as_ptr()) };
+            if !ev.is_null() {
+                unsafe {
+                    SetEvent(ev);
+                    CloseHandle(ev);
+                }
+            }
+            unsafe { CloseHandle(h) };
+            return false;
+        }
+        // 成功拿到锁：句柄要活到进程结束，这里故意不关。
+        true
+    }
+
+    /// 起一条守候线程：第二个实例 SetEvent 之后，叫醒界面（哪怕窗口正缩在托盘里）。
+    pub fn watch(ctx: egui::Context) {
+        let ev_name = wide(SHOW_EVENT);
+        let ev = unsafe { CreateEventW(std::ptr::null(), 0, 0, ev_name.as_ptr()) };
+        if ev.is_null() {
+            return;
+        }
+        // HANDLE 是指针，不能直接进线程闭包；转成 usize 传进去。
+        let ev_addr = ev as usize;
+        std::thread::spawn(move || loop {
+            let r = unsafe { WaitForSingleObject(ev_addr as _, u32::MAX) };
+            if r != WAIT_OBJECT_0 {
+                break;
+            }
+            SHOW_REQUESTED.store(true, Ordering::SeqCst);
+            ctx.request_repaint();
+        });
+    }
+}mod platform;
 mod shell_icons;
 mod shell_menu;
 mod svg_icons;
@@ -987,6 +1058,9 @@ impl App {
     }
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::install(&cc.egui_ctx);
+        // 第二个实例双击时，它 SetEvent 的那个事件由这里接住，转成「把窗口亮出来」。
+        #[cfg(windows)]
+        single_instance::watch(cc.egui_ctx.clone());
         let start_left = std::env::var("SKYARC_START")
             .map(PathBuf::from)
             .unwrap_or_else(|_| default_start(0));
@@ -2391,6 +2465,16 @@ impl App {
         // 首帧耗时：图标光栅化、字体、第一张缩略图都在这一帧里。
         // 它决定窗口「出来」的那一下顺不顺。
         let t_frame = std::time::Instant::now();
+        // 第二个实例请求过「把窗口亮出来」：从托盘/最小化里恢复并置前。
+        #[cfg(windows)]
+        if single_instance::SHOW_REQUESTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         self.poll_bg(ui.ctx());
 
         // Alt+F4、任务栏右键关闭、系统退出——这些都不经过标题栏那个按钮，
@@ -6679,6 +6763,12 @@ fn selected_renderer() -> eframe::Renderer {
 
 fn main() -> eframe::Result<()> {
     term::install_panic_hook();
+    // 单实例：已有窗口在跑就把它叫出来，自己直接退出。
+    // QA 自动化要并排开两个截图时才用 SKYARC_ALLOW_MULTI=1 放宽。
+    #[cfg(windows)]
+    if std::env::var_os("SKYARC_ALLOW_MULTI").is_none() && !single_instance::acquire() {
+        return Ok(());
+    }
     // 接着上次的窗口大小开。第一次启动才用默认的最小尺寸——
     // 「记住了布局和目录，却没记住窗口多大」是最容易露馅的那种不一致。
     let saved_size = load_state()
@@ -7358,5 +7448,22 @@ mod ui_tests {
         );
         let _ = std::fs::remove_dir_all(&l);
         let _ = std::fs::remove_dir_all(&r);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod single_instance_tests {
+    #[test]
+    fn second_acquire_detects_existing_instance() {
+        let m = "Local\\SkynetFiles.Test.SingleInstance";
+        let e = "Local\\SkynetFiles.Test.ShowWindow";
+        assert!(
+            super::single_instance::acquire_named(m, e),
+            "第一个实例应该拿到单实例锁"
+        );
+        assert!(
+            !super::single_instance::acquire_named(m, e),
+            "第二个实例应该发现已有实例（并通知它显示窗口）"
+        );
     }
 }
