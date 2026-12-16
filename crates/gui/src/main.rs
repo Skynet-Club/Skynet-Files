@@ -5792,18 +5792,14 @@ fn pane_ui(
                 egui::ScrollArea::vertical()
                     .max_height(420.0)
                     .show(ui, |ui| {
-                        // 和资源管理器导航窗格同一份目录树：主文件夹、图库、
-                        // 视频、图片、文档、下载、音乐、桌面、<用户>，后面跟各盘符。
-                        for e in nav_entries(lang) {
-                            let current = !e.is_virtual && e.path == pane.cwd;
-                            if menu_nav_row(ui, &e, current) {
-                                picked = Some(e.path.clone());
-                            }
-                        }
-                        // 盘符直接跟在后面：「此电脑」那行是多余的——盘符本来
-                        // 就一直在列表里，单放一行既不展开什么也点不动。
+                        // 盘符放最上面：C/D 盘是最高频的落点，伸手就到。
                         let ds = drives();
                         if !ds.is_empty() {
+                            for d in ds {
+                                if menu_location_row(ui, icons, &d, pane.cwd.starts_with(&d)) {
+                                    picked = Some(d);
+                                }
+                            }
                             ui.add_space(3.0);
                             let (line, _) = ui.allocate_exact_size(
                                 vec2(ui.available_width(), 1.0),
@@ -5815,10 +5811,13 @@ fn pane_ui(
                                 Stroke::new(1.0, theme::FIELD_BORDER),
                             );
                             ui.add_space(2.0);
-                            for d in ds {
-                                if menu_location_row(ui, icons, &d, pane.cwd.starts_with(&d)) {
-                                    picked = Some(d);
-                                }
+                        }
+                        // 分隔线下面是常用文件夹：主文件夹、图库、视频、图片、
+                        // 文档、下载、音乐、桌面、<用户>（和资源管理器导航窗格同序）。
+                        for e in nav_entries(lang) {
+                            let current = !e.is_virtual && e.path == pane.cwd;
+                            if menu_nav_row(ui, &e, current) {
+                                picked = Some(e.path.clone());
                             }
                         }
                     });
