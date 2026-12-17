@@ -341,6 +341,8 @@ struct Pane {
     addr_focus: bool,
     /// 刚按 F4 / Ctrl+L 进地址栏：第一帧把整段路径选中（和资源管理器一样，直接敲就替换）。
     addr_fresh: bool,
+    /// 刚按 Ctrl+D：这一帧强制展开地址栏下拉（写进 memory，之后点外部/Esc/选中项照常关闭）。
+    addr_drop_open: bool,
     /// 浏览器式的历史：走过的目录按顺序记下来，前进/后退就是移动游标。
     /// 这是每个窗格各自独立的，跟另一个窗格无关。
     history: Vec<PathBuf>,
@@ -375,6 +377,7 @@ impl Pane {
             id,
             addr_focus: false,
             addr_fresh: false,
+            addr_drop_open: false,
             history: vec![hist0],
             hist_pos: 0,
             view: ViewMode::Grid,
@@ -593,6 +596,7 @@ static SHORTCUT_GROUPS: &[ShortcutGroup] = &[
             ShortcutItem { keys: "Alt+← / Alt+→", zh: "后退 / 前进", en: "Back / forward" },
             ShortcutItem { keys: "F4", zh: "聚焦地址栏", en: "Focus address bar" },
             ShortcutItem { keys: "Ctrl+L / Alt+D", zh: "编辑地址栏", en: "Edit address bar" },
+            ShortcutItem { keys: "Ctrl+D", zh: "下拉地址栏", en: "Drop down address bar" },
             ShortcutItem { keys: "Home / End", zh: "第一项 / 最后一项", en: "First / last item" },
             ShortcutItem { keys: "PageUp / PageDown", zh: "翻页", en: "Page up / down" },
             ShortcutItem { keys: "A-Z", zh: "直接输入字母跳到匹配项", en: "Type to jump to a name" },
@@ -4738,6 +4742,11 @@ You will need to repeat the drag after restart.",
             pane.addr_fresh = true;
             pane.input = pane.cwd.display().to_string();
             return;
+        }
+        // Ctrl+D：下拉地址栏（盘符 + 常用文件夹，同地址栏右侧的箭头）。
+        if m.command && key(egui::Key::D) {
+            self.pane(self.active).addr_drop_open = true;
+            return;
         }        // Alt+← / Alt+→：跟浏览器同一套（Linux 桌面上这个组合也被文件管理器通用）
         if m.alt && key(egui::Key::ArrowLeft) {
             let s = self.active;
@@ -5785,6 +5794,12 @@ fn pane_ui(
                 );
             if std::env::var("SKYARC_ADDR_DROP").is_ok() {
                 popup = popup.open(true);
+            }
+            // Ctrl+D：快捷键下拉地址栏。用 open_memory 把打开状态写进 memory，
+            // 之后点外部 / Esc / 选中项照常关闭（和点箭头同一套）。
+            if pane.addr_drop_open {
+                pane.addr_drop_open = false;
+                popup = popup.open_memory(Some(egui::SetOpenCommand::Bool(true)));
             }
             popup.show(|ui| {
                 ui.set_width((popup_w - 12.0).max(120.0));
@@ -7347,6 +7362,19 @@ mod ui_tests {
         );
         ui.key(egui::Key::Enter, egui::Modifiers::NONE);
         assert!(ui.pump_until(|a| a.panes[0].cwd == target, 3000), "地址栏输入路径回车应该跳过去");
+        let _ = std::fs::remove_dir_all(&l);
+    }
+
+    #[test]
+    fn ctrl_d_drops_down_address_bar() {
+        let (l, r) = temp_pair("addr_drop");
+        let mut ui = Ui::new(&l, &r, ViewMode::Grid);
+        ui.key(egui::Key::D, egui::Modifiers::COMMAND);
+        // Ctrl+D 应该把地址栏下拉（盘符 + 常用文件夹）展开。
+        assert!(
+            egui::Popup::is_any_open(&ui.ctx),
+            "Ctrl+D 应该展开地址栏下拉"
+        );
         let _ = std::fs::remove_dir_all(&l);
     }
 
