@@ -6769,9 +6769,12 @@ fn app_icon_data() -> egui::IconData {
 }
 
 fn selected_renderer() -> eframe::Renderer {
+    // 默认 glow：OpenGL 薄封装，启动内存远低于 wgpu（实测私有内存 78M vs 485M）。
+    // 老显卡 / 虚拟机 / 远程桌面没有可用 OpenGL 时，main 会自动回退 wgpu 兜底，
+    // 也可以用 SKYNET_RENDERER=wgpu 显式指定。
     match std::env::var("SKYNET_RENDERER") {
-        Ok(v) if v.eq_ignore_ascii_case("glow") => eframe::Renderer::Glow,
-        _ => eframe::Renderer::Wgpu,
+        Ok(v) if v.eq_ignore_ascii_case("wgpu") => eframe::Renderer::Wgpu,
+        _ => eframe::Renderer::Glow,
     }
 }
 
@@ -6802,6 +6805,20 @@ fn main() -> eframe::Result<()> {
         std::env::consts::OS,
         std::env::consts::ARCH
     ));
+    let result = run_app(renderer, saved_size);
+    // glow 起不来（老显卡 / 虚拟机 / 远程桌面没有可用 OpenGL）时自动回退 wgpu：
+    // 兼容性兜底，用户无感知，界面不变丑。
+    match &result {
+        Err(e) if renderer == eframe::Renderer::Glow => {
+            term::log(&format!("glow 初始化失败（{e}），自动回退 wgpu"));
+            run_app(eframe::Renderer::Wgpu, saved_size)
+        }
+        _ => result,
+    }
+}
+
+/// 用指定渲染后端起窗口。glow 初始化失败会返回 Err，由 main 决定是否回退 wgpu。
+fn run_app(renderer: eframe::Renderer, saved_size: egui::Vec2) -> eframe::Result<()> {
     let opts = eframe::NativeOptions {
         renderer,
         viewport: egui::ViewportBuilder::default()
