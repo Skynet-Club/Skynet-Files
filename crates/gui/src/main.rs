@@ -3007,8 +3007,14 @@ impl App {
         }
 
         // 窗口大小 + 界面状态：有变化就存（一秒最多一次）
-        if let Some(r) = ui.ctx().input(|i| i.viewport().inner_rect) {
-            self.win_size = r.size();
+        // 最大化 / 全屏时跳过：那是临时的全屏尺寸，不该覆盖用户手动调的窗口尺寸，
+        // 否则「最大化 → 还原」后窗口就回不到原来的大小了。
+        let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+        let full = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+        if !max && !full {
+            if let Some(r) = ui.ctx().input(|i| i.viewport().inner_rect) {
+                self.win_size = r.size();
+            }
         }
         self.persist_maybe();
 
@@ -4108,19 +4114,22 @@ impl App {
             });
 
         if close {
-            t.open = false;
-            t2 = None;
-        }
-        if let Some(p) = nav1 {
-            t.cd(&p);
-        }
-        if let Some(p) = nav2 {
-            if let Some(x) = &mut t2 {
-                x.cd(&p);
+            // 真正关闭：t、t2 都不放回 self.term，函数结束就地 drop（Drop 里会 kill shell）。
+            // 之前只设 open=false 是「收起」——界面没了，PowerShell 进程还挂在任务管理器里。
+            self.term = None;
+            self.term2 = None;
+        } else {
+            if let Some(p) = nav1 {
+                t.cd(&p);
             }
+            if let Some(p) = nav2 {
+                if let Some(x) = &mut t2 {
+                    x.cd(&p);
+                }
+            }
+            self.term = Some(t);
+            self.term2 = t2;
         }
-        self.term = Some(t);
-        self.term2 = t2;
         self.term_split = split;
         self.term_rect = Some(term_resp.response.rect);
 
@@ -5628,16 +5637,19 @@ fn pane_ui(
         // 两者用同一个图标会让人分不清「退回去」和「上一层」。
         if svg_icons::button(ui, icons, "chevron-left", pane.can_back(), "后退  Alt+←") {
             out.back = true;
+            out.wants_active = true;
         }
         ui.add_space(2.0);
         if svg_icons::button(ui, icons, "chevron-right", pane.can_fwd(), "前进  Alt+→") {
             out.fwd = true;
+            out.wants_active = true;
         }
         ui.add_space(2.0);
         let has_parent = pane.cwd.parent().is_some();
         if svg_icons::button(ui, icons, "chevron-up", has_parent, "上一级  Backspace") {
             if let Some(p) = pane.cwd.parent().map(|p| p.to_path_buf()) {
                 out.nav = Some(p);
+                out.wants_active = true;
             }
         }
         let view = pane.view;
@@ -5722,6 +5734,9 @@ fn pane_ui(
                                 let p = PathBuf::from(pane.input.trim());
                                 if p.is_dir() {
                                     out.nav = Some(p);
+                                    // 地址栏回车跳转也算「我在用这一栏」——激活它，
+                                    // 否则 Ctrl+` / 终端会开在别的栏。
+                                    out.wants_active = true;
                                 }
                             }
                             if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -5732,6 +5747,8 @@ fn pane_ui(
                                 explorer_crumb_bar(ui, &pane.cwd, field_w, 18.0, icons);
                             if let Some(p) = nav {
                                 out.nav = Some(p);
+                                // 点面包屑跳转也算「用这一栏」，激活它。
+                                out.wants_active = true;
                             }
                             if edit {
                                 want_edit = true;
